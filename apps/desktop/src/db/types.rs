@@ -74,6 +74,7 @@ pub struct Service {
     pub name: String,
     pub kind: String,
     pub price_minor: i64,
+    pub cost_minor: i64,
     pub collect_before: bool,
     pub requires_prescription: bool,
 }

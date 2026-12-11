@@ -67,6 +67,14 @@ pub struct State {
     pub notice: Option<String>,
     pub handover_block: bool,
     pub hints: std::collections::HashSet<&'static str>,
+    pub show_svc_form: bool,
+    pub svc_edit_id: Option<String>,
+    pub svc_name: String,
+    pub svc_kind: String,
+    pub svc_price: String,
+    pub svc_cost: String,
+    pub svc_collect_before: bool,
+    pub svc_requires_prescription: bool,
 
     // Form drafts. Plain Strings: this app is used by non-tech staff, so every
     // field is a word they can edit, never a typed domain object.
@@ -110,6 +118,14 @@ impl State {
             notice: None,
             handover_block: false,
             hints: std::collections::HashSet::new(),
+            show_svc_form: false,
+            svc_edit_id: None,
+            svc_name: String::new(),
+            svc_kind: "service".to_owned(),
+            svc_price: String::new(),
+            svc_cost: String::new(),
+            svc_collect_before: false,
+            svc_requires_prescription: false,
             new_name: String::new(),
             new_phone: String::new(),
             new_age: String::new(),
@@ -243,6 +259,16 @@ impl State {
             "Checked in #{} · {}",
             visit.queue_no, visit.patient_name
         ));
+        Ok(())
+    }
+
+    /// Check in an existing patient and send them straight to the doctor.
+    /// One action at the desk, not two decisions for a non-tech user.
+    pub fn check_in_and_send(&mut self, patient_id: &str) -> Result<()> {
+        self.check_in(patient_id, "doctor")?;
+        if let Some(id) = self.pinned_visit.clone() {
+            self.send_to_doctor(&id)?;
+        }
         Ok(())
     }
 
@@ -493,6 +519,77 @@ impl State {
         self.refresh()?;
         self.notice = Some("Done · next patient".to_owned());
         Ok(())
+    }
+
+    pub fn new_service(&mut self) {
+        self.svc_edit_id = None;
+        self.svc_name.clear();
+        self.svc_kind = "service".to_owned();
+        self.svc_price.clear();
+        self.svc_cost.clear();
+        self.svc_collect_before = false;
+        self.svc_requires_prescription = false;
+        self.show_svc_form = true;
+    }
+
+    pub fn edit_service(&mut self, id: &str) {
+        let Some(service) = db::service_by_id(self.store.conn(), id).ok().flatten() else {
+            return;
+        };
+        self.svc_edit_id = Some(service.id);
+        self.svc_name = service.name;
+        self.svc_kind = service.kind;
+        // Symbol-free so the owner can see and edit the plain number.
+        self.svc_price = plain_amount(service.price_minor, self.currency);
+        self.svc_cost = plain_amount(service.cost_minor, self.currency);
+        self.svc_collect_before = service.collect_before;
+        self.svc_requires_prescription = service.requires_prescription;
+        self.show_svc_form = true;
+    }
+
+    pub fn save_service(&mut self) -> Result<()> {
+        if self.svc_name.trim().is_empty() {
+            self.notice = Some("Enter a service name".to_owned());
+            return Ok(());
+        }
+        let price = Money::parse(self.svc_price.trim(), self.currency)
+            .map(|m| m.minor())
+            .unwrap_or(0);
+        let cost = Money::parse(self.svc_cost.trim(), self.currency)
+            .map(|m| m.minor())
+            .unwrap_or(0);
+        let id = self.svc_edit_id.clone().unwrap_or_else(db::new_id);
+        let service = db::Service {
+            id,
+            name: self.svc_name.clone(),
+            kind: self.svc_kind.clone(),
+            price_minor: price,
+            cost_minor: cost,
+            collect_before: self.svc_collect_before,
+            requires_prescription: self.svc_requires_prescription,
+        };
+        db::save_service(self.store.conn(), &service)?;
+        self.show_svc_form = false;
+        self.refresh()?;
+        self.notice = Some("Service saved".to_owned());
+        Ok(())
+    }
+
+    pub fn archive_service(&mut self, id: &str) -> Result<()> {
+        db::archive_service(self.store.conn(), id)?;
+        self.refresh()?;
+        self.notice = Some("Service archived · old visits unchanged".to_owned());
+        Ok(())
+    }
+}
+
+fn plain_amount(minor: i64, currency: Currency) -> String {
+    let formatted = Money::new(minor, currency).format();
+    match formatted.rsplit_once(' ') {
+        Some((_, amount)) => amount.to_owned(),
+        None => formatted
+            .trim_start_matches(|ch: char| !ch.is_ascii_digit() && ch != '-')
+            .to_owned(),
     }
 }
 
