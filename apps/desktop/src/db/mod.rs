@@ -181,7 +181,7 @@ pub fn set_visit_status(conn: &Connection, id: &str, status: &str) -> Result<()>
 
 pub fn services(conn: &Connection) -> Result<Vec<Service>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, kind, price_minor, collect_before, requires_prescription
+        "SELECT id, name, kind, price_minor, cost_minor, collect_before, requires_prescription
            FROM services WHERE archived = 0 ORDER BY kind, name",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -190,12 +190,81 @@ pub fn services(conn: &Connection) -> Result<Vec<Service>> {
             name: r.get(1)?,
             kind: r.get(2)?,
             price_minor: r.get(3)?,
-            collect_before: r.get::<_, i64>(4)? != 0,
-            requires_prescription: r.get::<_, i64>(5)? != 0,
+            cost_minor: r.get(4)?,
+            collect_before: r.get::<_, i64>(5)? != 0,
+            requires_prescription: r.get::<_, i64>(6)? != 0,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
+}
+
+/// Services are edited in place; old visit lines keep their own snapshots,
+/// so changing a price or cost here never rewrites history.
+pub fn save_service(conn: &Connection, service: &Service) -> Result<()> {
+    conn.execute(
+        "INSERT INTO services
+           (id, name, kind, price_minor, cost_minor, collect_before, requires_prescription)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           kind = excluded.kind,
+           price_minor = excluded.price_minor,
+           cost_minor = excluded.cost_minor,
+           collect_before = excluded.collect_before,
+           requires_prescription = excluded.requires_prescription",
+        params![
+            service.id,
+            service.name.trim(),
+            service.kind,
+            service.price_minor,
+            service.cost_minor,
+            service.collect_before,
+            service.requires_prescription
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn archive_service(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE services SET archived = 1 WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+pub fn service_by_id(conn: &Connection, id: &str) -> Result<Option<Service>> {
+    conn.query_row(
+        "SELECT id, name, kind, price_minor, cost_minor, collect_before, requires_prescription
+           FROM services WHERE id = ?1 AND archived = 0",
+        params![id],
+        |r| {
+            Ok(Service {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                price_minor: r.get(3)?,
+                cost_minor: r.get(4)?,
+                collect_before: r.get::<_, i64>(5)? != 0,
+                requires_prescription: r.get::<_, i64>(6)? != 0,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// Gross margin from delivered lines, using the cost snapshotted at order time.
+pub fn margin_since(conn: &Connection, since: i64) -> Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(l.price_minor - l.cost_minor), 0)
+           FROM visit_lines l
+          WHERE l.delivered_at >= ?1 AND l.deleted_at IS NULL",
+        params![since],
+        |r| r.get(0),
+    )
+    .map_err(Into::into)
 }
 
 pub fn lines(conn: &Connection, visit_id: &str) -> Result<Vec<Line>> {
@@ -244,14 +313,15 @@ pub fn add_line(
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO visit_lines
-           (id, visit_id, kind, name, price_minor, collect_before, prescriber, source)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+           (id, visit_id, kind, name, price_minor, cost_minor, collect_before, prescriber, source)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             new_id(),
             visit_id,
             service.kind,
             service.name,
             service.price_minor,
+            service.cost_minor,
             service.collect_before,
             prescriber,
             source
@@ -630,6 +700,35 @@ mod tests {
         assert_eq!(
             lines(conn, &visit_id).expect("lines")[0].status(),
             "On account"
+        );
+    }
+
+    #[test]
+    fn service_edits_do_not_change_old_visits_or_margin() {
+        let store = store();
+        let visit_id = patient_and_visit(&store, "test");
+        let conn = store.conn();
+        let mut lab = service(&store, "svc-malaria");
+        lab.cost_minor = 1_200;
+        save_service(conn, &lab).expect("save cost");
+        add_line(conn, &visit_id, &lab, "", "").expect("line");
+        let line_id = lines(conn, &visit_id).expect("lines")[0].id.clone();
+        mark_delivered(conn, &line_id, "Mary").expect("delivered");
+        assert_eq!(margin_since(conn, now() - 86_400).expect("margin"), 800);
+
+        let mut changed = lab.clone();
+        changed.price_minor = 9_000;
+        changed.cost_minor = 7_000;
+        save_service(conn, &changed).expect("change catalog price and cost");
+        let line = lines(conn, &visit_id).expect("lines").remove(0);
+        assert_eq!(line.price_minor, 2_000, "price snapshot is unchanged");
+        assert_eq!(margin_since(conn, now() - 86_400).expect("margin"), 800);
+        assert_eq!(
+            service_by_id(conn, &lab.id)
+                .expect("service")
+                .expect("present")
+                .price_minor,
+            9_000
         );
     }
 }

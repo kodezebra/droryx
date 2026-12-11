@@ -34,6 +34,8 @@ The screen always tells you what to do next. There is nothing to learn before yo
 
 If you have a cashier, they sign in as **Front desk**. If you don't, reception does.
 
+The owner manages the price list in **Services**: price, our cost, whether to collect before the service, and whether it needs a prescription. A price of zero reads **No charge**. Changing a price never changes an old visit — each one keeps the price and cost it was given at the time.
+
 ## Mistakes
 
 A removed line comes back with **Undo**. A wrong payment comes back with **Undo last payment**. The app never asks "Are you sure?" in the middle of a patient — the few important ones ask by name, like **Confirm waived fee**.

@@ -3,10 +3,11 @@ use storage::Migration;
 /// Arbitrary, permanent, never derived from the product name.
 pub const APPLICATION_ID: i64 = 1_948_337_211;
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "create_clinic",
-    sql: r#"
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "create_clinic",
+        sql: r#"
             CREATE TABLE IF NOT EXISTS patients (
                 id          TEXT PRIMARY KEY,
                 full_name   TEXT NOT NULL,
@@ -168,4 +169,13 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
                 ('staff-doc',   'Dr A', 'clinician'),
                 ('staff-owner', 'Owner', 'owner');
         "#,
-}];
+    },
+    Migration {
+        version: 2,
+        name: "service_costs",
+        sql: r#"
+            ALTER TABLE services ADD COLUMN cost_minor INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE visit_lines ADD COLUMN cost_minor INTEGER NOT NULL DEFAULT 0;
+        "#,
+    },
+];
