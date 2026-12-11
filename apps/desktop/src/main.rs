@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         let mut store = storage::Store::open(ctx.data_path("clinic.db"))?;
         store.claim_application_id(db::APPLICATION_ID)?;
         store.migrate(db::MIGRATIONS)?;
+        db::fhir::backfill(store.conn())?;
 
         let settings_path = ctx.config_path("settings.json");
         let settings: settings::Settings = config::load_or_default(&settings_path)?;

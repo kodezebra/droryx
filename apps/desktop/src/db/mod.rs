@@ -1,3 +1,4 @@
+pub mod fhir;
 pub mod schema;
 pub mod types;
 
