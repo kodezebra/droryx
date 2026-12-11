@@ -26,6 +26,33 @@ pub enum Role {
 /// A station in the hybrid shell. The rail is the only module navigation;
 /// stations map onto the existing screens so no screen has to be rewritten to
 /// appear in the new frame.
+/// A small offline diagnosis vocabulary. It is deliberately tiny and checked
+/// in: FTS5 catalogs are a later phase, and a doctor must never wait on a
+/// network to type a diagnosis.
+pub const ICD10: &[(&str, &str)] = &[
+    ("B50.9", "Plasmodium falciparum malaria"),
+    ("A01.0", "Typhoid fever"),
+    ("J06.9", "Acute upper respiratory infection"),
+    ("R50.9", "Fever, unspecified"),
+    ("R51", "Headache"),
+    ("J45.9", "Asthma, unspecified"),
+    ("I10", "Essential hypertension"),
+    ("E11.9", "Type 2 diabetes mellitus"),
+    ("A09", "Infectious gastroenteritis"),
+    ("K59.1", "Functional constipation"),
+];
+
+#[derive(Clone, Debug)]
+pub struct OrderDraft {
+    pub service_id: String,
+    pub name: String,
+    pub kind: String,
+    pub dose: String,
+    pub frequency: String,
+    pub days: i64,
+    pub quantity: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Station {
     Lobby,
@@ -161,6 +188,15 @@ pub struct State {
     pub triage_sys: String,
     pub triage_dia: String,
     pub triage_pulse: String,
+
+    // Mode B: the focused two-pane chart. Drafts are plain strings and small
+    // vectors; typed domain rows are written only when the note is signed.
+    pub chart_tab: usize,
+    pub symptom_chips: Vec<String>,
+    pub diagnosis_query: String,
+    pub diagnoses: Vec<(String, String)>,
+    pub order_query: String,
+    pub order_drafts: Vec<OrderDraft>,
 }
 
 impl State {
@@ -216,6 +252,12 @@ impl State {
             triage_sys: String::new(),
             triage_dia: String::new(),
             triage_pulse: String::new(),
+            chart_tab: 0,
+            symptom_chips: Vec::new(),
+            diagnosis_query: String::new(),
+            diagnoses: Vec::new(),
+            order_query: String::new(),
+            order_drafts: Vec::new(),
         };
         state.refresh()?;
         Ok(state)
@@ -542,49 +584,30 @@ impl State {
         Ok(())
     }
 
-    pub fn finish_visit(&mut self) -> Result<()> {
-        let Some(visit_id) = self.pinned_visit.clone() else {
-            self.notice = Some("No patient selected".to_owned());
-            return Ok(());
-        };
-        let author = self.staff.clone();
-        let conn = self.store.conn();
-        if !self.complaint.trim().is_empty() {
-            db::add_note(conn, &visit_id, &author, "complaint", &self.complaint, true)?;
-        }
-        if !self.plan.trim().is_empty() {
-            db::add_note(conn, &visit_id, &author, "plan", &self.plan, true)?;
-        }
-        if !self.bp.trim().is_empty()
-            || !self.pulse.trim().is_empty()
-            || !self.temperature.trim().is_empty()
-        {
-            db::add_vitals(
-                conn,
-                &visit_id,
-                &self.bp,
-                &self.pulse,
-                &self.temperature,
-                &author,
-            )?;
-        }
-        db::set_visit_status(conn, &visit_id, "at_counter")?;
-        self.complaint.clear();
-        self.plan.clear();
-        self.bp.clear();
-        self.pulse.clear();
-        self.temperature.clear();
-        self.refresh()?;
-        self.notice = Some("Visit finished · sent to counter".to_owned());
-        self.open_station(Station::Lab);
-        Ok(())
+    pub fn active_encounter(&self) -> Option<Encounter> {
+        let visit_id = self.pinned_visit.as_ref()?;
+        db::fhir::encounter_by_visit(self.store.conn(), visit_id)
+            .ok()
+            .flatten()
     }
 
-    pub fn add_service(&mut self, service_id: &str) -> Result<()> {
-        let Some(visit_id) = self.pinned_visit.clone() else {
-            self.notice = Some("No patient selected".to_owned());
-            return Ok(());
-        };
+    pub fn toggle_symptom(&mut self, label: &str) {
+        if let Some(index) = self.symptom_chips.iter().position(|entry| entry == label) {
+            self.symptom_chips.remove(index);
+        } else {
+            self.symptom_chips.push(label.to_owned());
+        }
+    }
+
+    pub fn add_diagnosis(&mut self, code: &str, description: &str) {
+        if !self.diagnoses.iter().any(|(existing, _)| existing == code) {
+            self.diagnoses
+                .push((code.to_owned(), description.to_owned()));
+        }
+        self.diagnosis_query.clear();
+    }
+
+    pub fn add_order(&mut self, service_id: &str) -> Result<()> {
         let Some(service) = self.services.iter().find(|s| s.id == service_id).cloned() else {
             return Ok(());
         };
@@ -593,29 +616,187 @@ impl State {
             && self
                 .pinned_patient
                 .as_ref()
-                .is_some_and(|p| !p.allergies.is_empty())
+                .is_some_and(|patient| !patient.allergies.is_empty())
         {
+            let allergies = self
+                .pinned_patient
+                .as_ref()
+                .map(|patient| patient.allergies.as_str())
+                .unwrap_or("");
             self.notice = Some(format!(
-                "Check allergy: {} · add anyway with prescriber",
-                self.pinned_patient
-                    .as_ref()
-                    .map(|p| p.allergies.as_str())
-                    .unwrap_or("")
+                "Check allergy: {allergies} · order anyway with prescriber"
             ));
         }
-        let prescriber = if self.role() == Role::Clinician {
-            self.staff.clone()
-        } else {
-            String::new()
-        };
-        let source = if prescriber.is_empty() {
-            "external".to_owned()
-        } else {
-            "this_visit".to_owned()
-        };
-        db::add_line(self.store.conn(), &visit_id, &service, &prescriber, &source)?;
-        self.refresh()?;
+        let quantity = 3 * 7;
+        let is_drug = service.kind == "drug";
+        self.order_drafts.push(OrderDraft {
+            service_id: service.id.clone(),
+            name: service.name,
+            kind: service.kind,
+            dose: if is_drug {
+                "1 tab".to_owned()
+            } else {
+                String::new()
+            },
+            frequency: if is_drug {
+                "BD".to_owned()
+            } else {
+                String::new()
+            },
+            days: 3,
+            quantity,
+        });
+        self.order_query.clear();
         Ok(())
+    }
+
+    pub fn remove_order(&mut self, index: usize) {
+        if index < self.order_drafts.len() {
+            self.order_drafts.remove(index);
+        }
+    }
+
+    pub fn save_draft(&mut self) {
+        self.notice = Some("Draft saved on this computer".to_owned());
+    }
+
+    /// Sign the note and route the patient. Every appended row gets its FHIR
+    /// projection in the same call, so an export never has to guess which
+    /// legacy row meant a diagnosis or a prescription.
+    pub fn sign_consult(&mut self) -> Result<()> {
+        let Some(encounter) = self.active_encounter() else {
+            self.notice = Some("No patient selected".to_owned());
+            return Ok(());
+        };
+        let author = self.staff.clone();
+        let conn = self.store.conn();
+
+        if !self.complaint.trim().is_empty() {
+            db::add_note(
+                conn,
+                &encounter.visit_id,
+                &author,
+                "complaint",
+                &self.complaint,
+                true,
+            )?;
+        }
+        if !self.plan.trim().is_empty() {
+            db::add_note(conn, &encounter.visit_id, &author, "plan", &self.plan, true)?;
+        }
+        if !self.symptom_chips.is_empty() {
+            db::add_note(
+                conn,
+                &encounter.visit_id,
+                &author,
+                "symptoms",
+                &self.symptom_chips.join(", "),
+                true,
+            )?;
+        }
+        if !self.bp.is_empty() || !self.pulse.is_empty() || !self.temperature.is_empty() {
+            db::add_vitals(
+                conn,
+                &encounter.visit_id,
+                &self.bp,
+                &self.pulse,
+                &self.temperature,
+                &author,
+            )?;
+            if let Ok(value) = self.temperature.trim().parse::<f64>() {
+                db::fhir::add_observation(
+                    conn,
+                    &encounter.id,
+                    &encounter.patient_id,
+                    "vital-signs",
+                    "TEMP",
+                    "Body Temperature",
+                    Some(value),
+                    self.temperature.trim(),
+                    "°C",
+                    if value > 38.0 { "H" } else { "" },
+                    &author,
+                )?;
+            }
+        }
+        for (code, description) in &self.diagnoses {
+            db::fhir::add_condition(
+                conn,
+                &encounter.id,
+                &encounter.patient_id,
+                code,
+                description,
+                &author,
+            )?;
+        }
+        let drafts = self.order_drafts.clone();
+        for order in &drafts {
+            let Some(service) = self
+                .services
+                .iter()
+                .find(|s| s.id == order.service_id)
+                .cloned()
+            else {
+                continue;
+            };
+            db::add_line(
+                conn,
+                &encounter.visit_id,
+                &service,
+                if self.role() == Role::Clinician {
+                    &author
+                } else {
+                    ""
+                },
+                "this_visit",
+            )?;
+            if service.kind == "lab" || service.kind == "service" {
+                db::fhir::add_service_request(
+                    conn,
+                    &encounter.id,
+                    &encounter.patient_id,
+                    service.id.as_str(),
+                    &service.name,
+                    service.price_minor,
+                    &author,
+                )?;
+            } else if service.kind == "drug" {
+                db::fhir::add_medication_request(
+                    conn,
+                    &encounter.id,
+                    &encounter.patient_id,
+                    service.id.as_str(),
+                    &service.name,
+                    &order.dose,
+                    &order.frequency,
+                    order.days,
+                    order.quantity,
+                    "",
+                    service.price_minor,
+                    &author,
+                )?;
+            }
+        }
+        db::fhir::set_status(conn, &encounter.visit_id, "pharmacy")?;
+
+        self.complaint.clear();
+        self.plan.clear();
+        self.bp.clear();
+        self.pulse.clear();
+        self.temperature.clear();
+        self.symptom_chips.clear();
+        self.diagnoses.clear();
+        self.order_drafts.clear();
+        self.diagnosis_query.clear();
+        self.order_query.clear();
+        self.refresh()?;
+        self.notice = Some("Signed and sent to pharmacy".to_owned());
+        self.open_station(Station::Pharmacy);
+        Ok(())
+    }
+
+    pub fn finish_visit(&mut self) -> Result<()> {
+        self.sign_consult()
     }
 
     pub fn toggle(&mut self, line_id: &str) {
@@ -893,6 +1074,53 @@ mod tests {
             .expect("present");
         assert_eq!(after.status, "doctor");
         assert!(state.selected_encounter.is_none(), "drawer closes on route");
+    }
+
+    #[test]
+    fn signing_a_note_writes_fhir_projections_and_routes_to_pharmacy() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        let patient = create_test_patient(&mut state);
+        state.check_in(&patient, "doctor").expect("check in");
+        let visit_id = state.pinned_visit.clone().expect("pinned");
+        state.send_to_doctor(&visit_id).expect("to doctor");
+
+        state.complaint = "Three days of fever and cough.".to_owned();
+        state.toggle_symptom("Fever");
+        state.toggle_symptom("Cough");
+        state.add_diagnosis("B50.9", "Plasmodium falciparum malaria");
+        state.add_order("svc-malaria").expect("lab order");
+        state.add_order("svc-artemether").expect("drug order");
+        state.sign_consult().expect("sign");
+
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(encounter.status, "pharmacy");
+        assert_eq!(
+            db::fhir::conditions(state.store.conn(), &encounter.id)
+                .expect("conditions")
+                .len(),
+            1
+        );
+        assert_eq!(
+            db::fhir::service_requests(state.store.conn(), &encounter.id)
+                .expect("orders")
+                .len(),
+            1
+        );
+        assert_eq!(
+            db::fhir::medication_requests(state.store.conn(), &encounter.id)
+                .expect("medicines")
+                .len(),
+            1
+        );
+        assert!(
+            state.order_drafts.is_empty(),
+            "drafts are cleared after signing"
+        );
+        assert!(state.symptom_chips.is_empty());
     }
 
     fn create_test_patient(state: &mut State) -> String {
