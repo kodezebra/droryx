@@ -209,7 +209,8 @@ fn column_ui(
         components::card(ui, |ui| {
             for encounter in group {
                 let wait = wait_word(encounter);
-                let overdue = minutes_waiting(encounter.arrived_at) > 15;
+                let overdue = matches!(encounter.status.as_str(), "waiting" | "triage")
+                    && minutes_waiting(encounter.arrived_at) > 15;
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.label(components::numeric(format!("#{}", encounter.queue_no)));
@@ -252,5 +253,11 @@ fn minutes_waiting(arrived_at: i64) -> i64 {
 }
 
 fn wait_word(encounter: &Encounter) -> String {
-    format!("Waiting {}m", minutes_waiting(encounter.arrived_at))
+    let stage = match encounter.status.as_str() {
+        "waiting" | "triage" => "Waiting",
+        "doctor" => "In care",
+        "lab" | "pharmacy" => "At lab / Rx",
+        _ => "Here",
+    };
+    format!("{stage} {}m", minutes_waiting(encounter.arrived_at))
 }
