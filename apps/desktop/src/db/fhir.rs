@@ -30,8 +30,8 @@ pub const STATIONS: [&str; 6] = [
 pub fn station_to_legacy(station: &str) -> &'static str {
     match station {
         "triage" => "waiting",
-        "doctor" => "with doctor",
-        "lab" | "pharmacy" => "at counter",
+        "doctor" => "with_doctor",
+        "lab" | "pharmacy" => "at_counter",
         "completed" => "done",
         _ => "waiting",
     }
@@ -39,9 +39,9 @@ pub fn station_to_legacy(station: &str) -> &'static str {
 
 pub fn legacy_to_station(status: &str) -> &'static str {
     match status {
-        "with doctor" => "doctor",
-        "at counter" => "lab",
-        "done" | "void" => "completed",
+        "with_doctor" | "with doctor" => "doctor",
+        "at_counter" | "at counter" => "lab",
+        "done" | "void" | "completed" => "completed",
         _ => "waiting",
     }
 }
@@ -765,7 +765,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("legacy status");
-        assert_eq!(legacy, "with doctor");
+        assert_eq!(legacy, "with_doctor");
         assert_eq!(board(store.conn()).expect("board").len(), 1);
 
         set_status(store.conn(), &visit.id, "completed").expect("complete");

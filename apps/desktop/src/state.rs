@@ -15,34 +15,92 @@ pub enum ModuleId {
     Services,
 }
 
-impl ModuleId {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Queue => "Queue",
-            Self::Consult => "Consult",
-            Self::Counter => "Counter",
-            Self::Today => "Today",
-            Self::Chart => "Chart",
-            Self::Services => "Services",
-        }
-    }
-    pub fn hotkey(self) -> &'static str {
-        match self {
-            Self::Queue => "F1",
-            Self::Consult => "F2",
-            Self::Counter => "F3",
-            Self::Today => "F4",
-            Self::Chart => "F5",
-            Self::Services => "F6",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Front,
     Clinician,
     Owner,
+}
+
+/// A station in the hybrid shell. The rail is the only module navigation;
+/// stations map onto the existing screens so no screen has to be rewritten to
+/// appear in the new frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Station {
+    Lobby,
+    Triage,
+    Doctor,
+    Lab,
+    Pharmacy,
+    Today,
+    Chart,
+    Services,
+}
+
+impl Station {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lobby => "Lobby",
+            Self::Triage => "Triage",
+            Self::Doctor => "Doctor",
+            Self::Lab => "Lab",
+            Self::Pharmacy => "Pharmacy",
+            Self::Today => "Today",
+            Self::Chart => "Chart",
+            Self::Services => "Services",
+        }
+    }
+
+    pub fn module(self) -> ModuleId {
+        match self {
+            Self::Lobby | Self::Triage => ModuleId::Queue,
+            Self::Doctor => ModuleId::Consult,
+            Self::Lab | Self::Pharmacy => ModuleId::Counter,
+            Self::Today => ModuleId::Today,
+            Self::Chart => ModuleId::Chart,
+            Self::Services => ModuleId::Services,
+        }
+    }
+
+    pub fn hotkey(self) -> &'static str {
+        match self {
+            Self::Lobby => "F1",
+            Self::Triage => "F2",
+            Self::Doctor => "F3",
+            Self::Lab => "F4",
+            Self::Pharmacy => "F5",
+            Self::Today => "F6",
+            Self::Chart => "F7",
+            Self::Services => "F8",
+        }
+    }
+
+    /// Every station a role may reach. Clinical stations are hidden from the
+    /// front desk and money is hidden from the clinician by the screens, not
+    /// by the rail: the rail only decides where a person can go.
+    pub fn for_role(role: Role) -> Vec<Self> {
+        match role {
+            Role::Front => vec![
+                Self::Lobby,
+                Self::Triage,
+                Self::Lab,
+                Self::Pharmacy,
+                Self::Today,
+                Self::Chart,
+            ],
+            Role::Clinician => vec![Self::Lobby, Self::Doctor, Self::Lab, Self::Chart],
+            Role::Owner => vec![
+                Self::Lobby,
+                Self::Triage,
+                Self::Doctor,
+                Self::Lab,
+                Self::Pharmacy,
+                Self::Today,
+                Self::Chart,
+                Self::Services,
+            ],
+        }
+    }
 }
 
 pub struct State {
@@ -54,6 +112,7 @@ pub struct State {
     pub staff: String,
     pub modules: Vec<ModuleId>,
     pub active: usize,
+    pub station: Station,
     pub search: String,
     pub pinned_visit: Option<String>,
     pub pinned_patient: Option<Patient>,
@@ -106,6 +165,7 @@ impl State {
             staff: "Mary".to_owned(),
             modules: ModuleId::front_modules(),
             active: 0,
+            station: Station::Lobby,
             search: String::new(),
             pinned_visit: None,
             pinned_patient: None,
@@ -207,14 +267,31 @@ impl State {
         self.refresh()
     }
 
+    pub fn stations(&self) -> Vec<Station> {
+        Station::for_role(self.role())
+    }
+
     pub fn set_modules_for_role(&mut self) {
         self.modules = match self.role() {
             Role::Front => ModuleId::front_modules(),
             Role::Clinician => ModuleId::clinician_modules(),
             Role::Owner => ModuleId::all_modules(),
         };
-        if self.active >= self.modules.len() {
-            self.active = 0;
+        let stations = self.stations();
+        if !stations.contains(&self.station) {
+            self.station = stations.first().copied().unwrap_or(Station::Lobby);
+        }
+        self.active = self
+            .modules
+            .iter()
+            .position(|m| *m == self.station.module())
+            .unwrap_or(0);
+    }
+
+    pub fn open_station(&mut self, station: Station) {
+        if self.stations().contains(&station) {
+            self.station = station;
+            self.open(station.module());
         }
     }
 
@@ -293,7 +370,7 @@ impl State {
         db::set_visit_status(self.store.conn(), visit_id, "with_doctor")?;
         self.pin(visit_id)?;
         self.notice = Some("Sent to doctor".to_owned());
-        self.open(ModuleId::Consult);
+        self.open_station(Station::Doctor);
         Ok(())
     }
 
@@ -331,7 +408,7 @@ impl State {
         self.temperature.clear();
         self.refresh()?;
         self.notice = Some("Visit finished · sent to counter".to_owned());
-        self.open(ModuleId::Counter);
+        self.open_station(Station::Lab);
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 use crate::modules::{self, Module};
-use crate::state::{ModuleId, Role, State};
+use crate::state::{ModuleId, Role, State, Station};
 use crate::theme;
 use std::path::PathBuf;
 use ui_kit::components;
@@ -7,7 +7,7 @@ use ui_kit::icons::Icon;
 use ui_kit::theme as kit_theme;
 use ui_kit::tokens::{RADII, SPACING, TYPE};
 use ui_shell::egui;
-use ui_shell::regions::{self, Command, Palette, Window};
+use ui_shell::regions::{self, Command, Palette, RailItem, Window};
 
 pub struct ClinicShell {
     state: State,
@@ -19,14 +19,21 @@ pub struct ClinicShell {
 
 impl ClinicShell {
     pub fn new(state: State, settings_path: PathBuf) -> Self {
-        use ModuleId::*;
         let commands = vec![
-            Command::new("Queue", |s: &mut State| s.open(Queue)).hint("F1"),
-            Command::new("Consult", |s: &mut State| s.open(Consult)).hint("F2"),
-            Command::new("Counter", |s: &mut State| s.open(Counter)).hint("F3"),
-            Command::new("Today", |s: &mut State| s.open(Today)).hint("F4"),
-            Command::new("Chart", |s: &mut State| s.open(Chart)).hint("F5"),
-            Command::new("Services", |s: &mut State| s.open(Services)).hint("F6"),
+            Command::new("Lobby", |s: &mut State| s.open_station(Station::Lobby)).hint("F1"),
+            Command::new("Triage", |s: &mut State| s.open_station(Station::Triage)).hint("F2"),
+            Command::new("Doctor", |s: &mut State| s.open_station(Station::Doctor)).hint("F3"),
+            Command::new("Lab", |s: &mut State| s.open_station(Station::Lab)).hint("F4"),
+            Command::new("Pharmacy", |s: &mut State| {
+                s.open_station(Station::Pharmacy)
+            })
+            .hint("F5"),
+            Command::new("Today", |s: &mut State| s.open_station(Station::Today)).hint("F6"),
+            Command::new("Chart", |s: &mut State| s.open_station(Station::Chart)).hint("F7"),
+            Command::new("Services", |s: &mut State| {
+                s.open_station(Station::Services)
+            })
+            .hint("F8"),
             Command::new("Next patient", |s: &mut State| s.next_patient()),
         ];
         Self {
@@ -59,22 +66,19 @@ impl ClinicShell {
     }
 
     fn keys(&mut self, ui: &mut egui::Ui) {
-        let keys = [
-            (egui::Key::F1, ModuleId::Queue),
-            (egui::Key::F2, ModuleId::Consult),
-            (egui::Key::F3, ModuleId::Counter),
-            (egui::Key::F4, ModuleId::Today),
-            (egui::Key::F5, ModuleId::Chart),
-            (egui::Key::F6, ModuleId::Services),
-        ];
+        let stations = self.state.stations();
         let mut open = None;
         ui.input(|i| {
-            for (key, module) in keys {
-                if i.key_pressed(key) {
-                    open = Some(module);
+            for (index, station) in stations.iter().enumerate() {
+                if let Some(key) = station_key(index) {
+                    if i.key_pressed(key) {
+                        open = Some(*station);
+                    }
                 }
             }
-            if i.modifiers.ctrl && i.key_pressed(egui::Key::P) {
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::P)
+                || i.modifiers.ctrl && i.key_pressed(egui::Key::K)
+            {
                 self.palette.request_open();
             }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::T) {
@@ -82,8 +86,8 @@ impl ClinicShell {
                 self.state.theme_dirty = true;
             }
         });
-        if let Some(module) = open {
-            self.state.open(module);
+        if let Some(station) = open {
+            self.state.open_station(station);
         }
     }
 
@@ -91,11 +95,38 @@ impl ClinicShell {
         let active = self.state.active_module();
 
         regions::status(ui, |ui| self.status(ui));
+        egui::Panel::top("clinic_topbar")
+            .exact_size(44.0)
+            .show(ui, |ui| self.top_bar(ui));
 
-        // One navigation mechanism: the labelled tab strip inside the workspace.
-        // The right rail is product code; ui-shell has no such region. On a
-        // narrow window it shrinks, and with no patient pinned it yields the
-        // space back entirely so fields and actions never clip.
+        // One navigation mechanism: the station rail. The top bar only holds
+        // search and the walk-in action; it is not a second set of tabs.
+        let stations = self.state.stations();
+        let items: Vec<RailItem> = stations
+            .iter()
+            .map(|station| RailItem {
+                icon: self
+                    .modules
+                    .iter()
+                    .find(|module| module.id() == station.module())
+                    .map(|module| module.icon())
+                    .unwrap_or_else(|| modules::icon_for(station.module())),
+                label: station.label(),
+                hotkey: station.hotkey(),
+            })
+            .collect();
+        let selected = stations
+            .iter()
+            .position(|station| *station == self.state.station)
+            .unwrap_or(0);
+        if let Some(index) = regions::rail(ui, &items, selected) {
+            if let Some(station) = stations.get(index).copied() {
+                self.state.open_station(station);
+            }
+        }
+
+        // The right visit workspace is product code. On a narrow window it
+        // shrinks, and with no patient pinned it yields the space back entirely.
         let wide = ui.available_width() >= 1100.0;
         if wide || self.state.pinned_patient.is_some() {
             let rail_width = if wide {
@@ -110,41 +141,37 @@ impl ClinicShell {
         }
 
         regions::workspace(ui, |ui| {
-            self.tabs(ui);
-            ui.add_space(SPACING.sm);
             if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active) {
                 module.draw(ui, &mut self.state);
             }
         });
     }
 
-    fn tabs(&mut self, ui: &mut egui::Ui) {
-        let mut tabs = Vec::new();
-        for module in &self.state.modules {
-            let mut label = module.label().to_owned();
-            if *module == ModuleId::Consult {
-                if let Some(name) = self
-                    .state
-                    .pinned_patient
-                    .as_ref()
-                    .map(|p| p.full_name.as_str())
-                {
-                    label = format!("Consult: {name}");
-                }
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let palette = kit_theme::current(ui.ctx());
+        ui.horizontal_centered(|ui| {
+            ui.label(components::semibold(self.state.settings.clinic_name()).size(TYPE.status));
+            let search_width = (ui.available_width() - 280.0).max(180.0);
+            components::search_field_sized(
+                ui,
+                &mut self.state.search,
+                "Find a patient or type a command  (Ctrl+K)",
+                search_width,
+                36.0,
+            );
+            if ui
+                .add_sized([112.0, 36.0], egui::Button::new("＋ Walk-in"))
+                .clicked()
+            {
+                self.state.show_new = true;
+                self.state.open_station(Station::Lobby);
             }
-            let icon = self
-                .modules
-                .iter()
-                .find(|m| m.id() == *module)
-                .map(|m| m.icon())
-                .unwrap_or_else(|| modules::icon_for(*module));
-            tabs.push((label, icon, module.hotkey()));
-        }
-        if let Some(next) =
-            underline_tabs(ui, egui::Id::new("clinic_tabs"), &tabs, self.state.active)
-        {
-            self.state.active = next;
-        }
+            ui.label(
+                egui::RichText::new("Local only · working")
+                    .size(TYPE.status)
+                    .color(palette.text_muted),
+            );
+        });
     }
 
     fn patient_rail(&mut self, ui: &mut egui::Ui) {
@@ -253,7 +280,6 @@ impl ClinicShell {
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
-        let muted = kit_theme::current(ui.ctx()).text_muted;
         // The role switcher stays, but it is named rather than three orphan
         // labels. The patient lives in the banner, not in the chrome.
         ui.label("Working as:");
@@ -267,13 +293,6 @@ impl ClinicShell {
                 }
             }
         }
-        regions::status_item(
-            ui,
-            Icon::USER,
-            self.state.settings.clinic_name(),
-            muted.into(),
-        );
-        regions::status_item(ui, Icon::OFFLINE, "Local only · working", muted.into());
         if let Some(notice) = self.state.notice.clone() {
             regions::status_item(
                 ui,
@@ -292,10 +311,8 @@ impl ClinicShell {
     }
 }
 
-/// The POS page-tab language, adapted for the clinic: one row of icon + word,
-/// a baseline rule, a tinted active cell and a sliding accent underline.
-/// Unlike GenOffice's document tabs, clinic tabs are fixed role-scoped
-/// destinations — nothing to close, rename, reorder or tear off.
+/// Segmented control reused by the chart's reference-pane filter in Phase 4.
+#[allow(dead_code)]
 fn underline_tabs(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -428,4 +445,40 @@ fn underline_tabs(
 
     ui.advance_cursor_after_rect(bar);
     clicked
+}
+
+/// Rail position to function key. Declared once here and used by both the
+/// rail tooltips (via `Station::hotkey`) and the key router, so the label can
+/// never promise a key that does nothing.
+fn station_key(index: usize) -> Option<egui::Key> {
+    match index {
+        0 => Some(egui::Key::F1),
+        1 => Some(egui::Key::F2),
+        2 => Some(egui::Key::F3),
+        3 => Some(egui::Key::F4),
+        4 => Some(egui::Key::F5),
+        5 => Some(egui::Key::F6),
+        6 => Some(egui::Key::F7),
+        7 => Some(egui::Key::F8),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::station_key;
+    use crate::state::{Role, Station};
+
+    #[test]
+    fn every_role_station_has_a_registered_key() {
+        for role in [Role::Front, Role::Clinician, Role::Owner] {
+            for (index, station) in Station::for_role(role).into_iter().enumerate() {
+                assert!(
+                    station_key(index).is_some(),
+                    "{} has no key",
+                    station.label()
+                );
+            }
+        }
+    }
 }
