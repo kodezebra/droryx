@@ -1,4 +1,4 @@
-use crate::modules::{self, Module};
+use crate::modules::{self, Module, unit_input};
 use crate::state::{ModuleId, Role, State, Station};
 use crate::theme;
 use std::path::PathBuf;
@@ -68,7 +68,11 @@ impl ClinicShell {
     fn keys(&mut self, ui: &mut egui::Ui) {
         let stations = self.state.stations();
         let mut open = None;
+        let mut close_drawer = false;
         ui.input(|i| {
+            if i.key_pressed(egui::Key::Escape) && self.state.selected_encounter.is_some() {
+                close_drawer = true;
+            }
             for (index, station) in stations.iter().enumerate() {
                 if let Some(key) = station_key(index) {
                     if i.key_pressed(key) {
@@ -88,6 +92,11 @@ impl ClinicShell {
         });
         if let Some(station) = open {
             self.state.open_station(station);
+        }
+        if close_drawer {
+            if let Err(e) = self.state.close_drawer() {
+                self.state.notice = Some(e.to_string());
+            }
         }
     }
 
@@ -125,10 +134,16 @@ impl ClinicShell {
             }
         }
 
-        // The right visit workspace is product code. On a narrow window it
-        // shrinks, and with no patient pinned it yields the space back entirely.
+        // Mode A: a slide-over quick drawer takes the right edge only while a
+        // patient card is selected. It replaces the visit rail so there is
+        // never a second right-hand panel competing for the same clicks.
         let wide = ui.available_width() >= 1100.0;
-        if wide || self.state.pinned_patient.is_some() {
+        if self.state.selected_encounter.is_some() {
+            egui::Panel::right("quick_drawer")
+                .exact_size(340.0)
+                .resizable(false)
+                .show(ui, |ui| self.quick_drawer(ui));
+        } else if wide || self.state.pinned_patient.is_some() {
             let rail_width = if wide {
                 (ui.available_width() * 0.26).clamp(220.0, 300.0)
             } else {
@@ -260,6 +275,126 @@ impl ClinicShell {
         )
         .clicked()
         .then(|| self.state.next_patient());
+    }
+
+    fn quick_drawer(&mut self, ui: &mut egui::Ui) {
+        components::section_title(ui, "Quick triage");
+        let Some(encounter) = self.state.selected_encounter().cloned() else {
+            components::empty_state(ui, "No patient", "Select a card in the lobby.");
+            return;
+        };
+        components::caption(
+            ui,
+            &format!("#{} · {}", encounter.queue_no, encounter.encounter_type),
+        );
+        if let Some(patient) = self.state.pinned_patient.clone() {
+            ui.label(components::semibold(&patient.full_name).size(TYPE.heading));
+            components::caption(
+                ui,
+                &format!("{} · {}", patient.age.unwrap_or(0), patient.sex),
+            );
+            if !patient.allergies.is_empty() {
+                self.allergy_callout(ui, &patient.allergies);
+            }
+        }
+
+        ui.add_space(SPACING.sm);
+        components::card(ui, |ui| {
+            ui.label(components::semibold("Vitals & triage"));
+            let temp_warn = self
+                .state
+                .triage_temp
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| *value > 38.0)
+                .map(|_| "Fever threshold is 38.0 °C");
+            let sys_warn = self
+                .state
+                .triage_sys
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| *value > 140.0)
+                .map(|_| "High systolic pressure");
+            let dia_warn = self
+                .state
+                .triage_dia
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| *value > 90.0)
+                .map(|_| "High diastolic pressure");
+
+            unit_input(
+                ui,
+                "Temperature",
+                &mut self.state.triage_temp,
+                "37.2",
+                "°C",
+                temp_warn,
+                ui.available_width() - 48.0,
+            );
+            ui.horizontal(|ui| {
+                unit_input(
+                    ui,
+                    "Systolic",
+                    &mut self.state.triage_sys,
+                    "120",
+                    "",
+                    sys_warn,
+                    96.0,
+                );
+                ui.label("/");
+                unit_input(
+                    ui,
+                    "Diastolic",
+                    &mut self.state.triage_dia,
+                    "80",
+                    "mmHg",
+                    dia_warn,
+                    96.0,
+                );
+            });
+            unit_input(
+                ui,
+                "Pulse",
+                &mut self.state.triage_pulse,
+                "78",
+                "bpm",
+                None,
+                ui.available_width() - 48.0,
+            );
+            components::caption(ui, "Enter saves · Escape closes and saves.");
+        });
+
+        if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            if let Err(e) = self.state.save_triage() {
+                self.state.notice = Some(e.to_string());
+            }
+        }
+        ui.add_space(SPACING.sm);
+        if components::primary_action(ui, "Send to Doctor →", 44.0).clicked() {
+            if let Err(e) = self.state.route_selected("doctor") {
+                self.state.notice = Some(e.to_string());
+            }
+        }
+        if ui
+            .add_sized(
+                [ui.available_width(), 44.0],
+                egui::Button::new("Open Full Chart"),
+            )
+            .clicked()
+        {
+            if let Err(e) = self.state.open_chart() {
+                self.state.notice = Some(e.to_string());
+            }
+        }
+        if ui.button("Close").clicked() {
+            if let Err(e) = self.state.close_drawer() {
+                self.state.notice = Some(e.to_string());
+            }
+        }
     }
 
     fn allergy_callout(&self, ui: &mut egui::Ui, allergies: &str) {
