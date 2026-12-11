@@ -178,4 +178,134 @@ pub const MIGRATIONS: &[Migration] = &[
             ALTER TABLE visit_lines ADD COLUMN cost_minor INTEGER NOT NULL DEFAULT 0;
         "#,
     },
+    Migration {
+        version: 3,
+        name: "fhir_alignment",
+        sql: r#"
+            -- Additive projections for the hybrid UI and future FHIR export.
+            -- The v1 ledgers remain authoritative; these tables mirror them and
+            -- add the clinical vocabulary (conditions, orders, prescriptions).
+            -- Money stays in integer minor units. No mutable paid flags: a
+            -- line's status is still derived from payment_lines at read time.
+
+            CREATE TABLE IF NOT EXISTS encounters (
+                id                  TEXT PRIMARY KEY,
+                visit_id            TEXT UNIQUE NOT NULL REFERENCES visits(id),
+                patient_id          TEXT NOT NULL REFERENCES patients(id),
+                encounter_type      TEXT NOT NULL DEFAULT 'outpatient',
+                status              TEXT NOT NULL DEFAULT 'waiting',
+                priority            TEXT NOT NULL DEFAULT 'routine',
+                chief_complaint     TEXT,
+                clinical_notes      TEXT,
+                attending_staff_id  TEXT,
+                arrived_at          INTEGER NOT NULL,
+                updated_at          INTEGER NOT NULL,
+                origin              TEXT NOT NULL DEFAULT 'local',
+                lamport             INTEGER NOT NULL DEFAULT 0,
+                deleted_at          TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_encounters_status  ON encounters(status);
+            CREATE INDEX IF NOT EXISTS idx_encounters_arrived ON encounters(arrived_at);
+
+            CREATE TABLE IF NOT EXISTS observations (
+                id              TEXT PRIMARY KEY,
+                encounter_id    TEXT NOT NULL REFERENCES encounters(id),
+                patient_id      TEXT NOT NULL REFERENCES patients(id),
+                category        TEXT NOT NULL CHECK(category IN ('vital-signs','laboratory')),
+                code            TEXT NOT NULL,
+                display_name    TEXT NOT NULL,
+                value_numeric   REAL,
+                value_text      TEXT,
+                unit            TEXT,
+                abnormal_flag   TEXT,
+                recorded_at     INTEGER NOT NULL,
+                recorded_by     TEXT,
+                origin          TEXT NOT NULL DEFAULT 'local',
+                lamport         INTEGER NOT NULL DEFAULT 0,
+                deleted_at      TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_observations_encounter ON observations(encounter_id);
+            CREATE INDEX IF NOT EXISTS idx_observations_category  ON observations(category);
+
+            CREATE TABLE IF NOT EXISTS conditions (
+                id              TEXT PRIMARY KEY,
+                encounter_id    TEXT NOT NULL REFERENCES encounters(id),
+                patient_id      TEXT NOT NULL REFERENCES patients(id),
+                icd10_code      TEXT,
+                description     TEXT NOT NULL,
+                clinical_status TEXT NOT NULL DEFAULT 'active',
+                recorded_at     INTEGER NOT NULL,
+                recorded_by     TEXT,
+                origin          TEXT NOT NULL DEFAULT 'local',
+                lamport         INTEGER NOT NULL DEFAULT 0,
+                deleted_at      TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_conditions_encounter ON conditions(encounter_id);
+
+            CREATE TABLE IF NOT EXISTS service_requests (
+                id              TEXT PRIMARY KEY,
+                encounter_id    TEXT NOT NULL REFERENCES encounters(id),
+                patient_id      TEXT NOT NULL REFERENCES patients(id),
+                order_id        TEXT REFERENCES orders(id),
+                catalog_code    TEXT NOT NULL,
+                test_name       TEXT NOT NULL,
+                status          TEXT NOT NULL DEFAULT 'ordered',
+                price_minor     INTEGER NOT NULL DEFAULT 0,
+                ordered_at      INTEGER NOT NULL,
+                completed_at    INTEGER,
+                ordered_by      TEXT,
+                origin          TEXT NOT NULL DEFAULT 'local',
+                lamport         INTEGER NOT NULL DEFAULT 0,
+                deleted_at      TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_service_requests_encounter ON service_requests(encounter_id);
+
+            CREATE TABLE IF NOT EXISTS medication_requests (
+                id                  TEXT PRIMARY KEY,
+                encounter_id        TEXT NOT NULL REFERENCES encounters(id),
+                patient_id          TEXT NOT NULL REFERENCES patients(id),
+                line_id             TEXT REFERENCES visit_lines(id),
+                drug_code           TEXT NOT NULL,
+                drug_name           TEXT NOT NULL,
+                dosage              TEXT NOT NULL DEFAULT '',
+                frequency           TEXT NOT NULL DEFAULT '',
+                duration_days       INTEGER NOT NULL DEFAULT 0,
+                quantity_prescribed INTEGER NOT NULL DEFAULT 0,
+                instructions        TEXT,
+                dispense_status     TEXT NOT NULL DEFAULT 'pending',
+                unit_price_minor    INTEGER NOT NULL DEFAULT 0,
+                ordered_at          INTEGER NOT NULL,
+                prescriber          TEXT,
+                origin              TEXT NOT NULL DEFAULT 'local',
+                lamport             INTEGER NOT NULL DEFAULT 0,
+                deleted_at          TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_medication_requests_encounter ON medication_requests(encounter_id);
+
+            CREATE TABLE IF NOT EXISTS invoices (
+                id              TEXT PRIMARY KEY,
+                encounter_id    TEXT NOT NULL REFERENCES encounters(id),
+                patient_id      TEXT NOT NULL REFERENCES patients(id),
+                total_minor     INTEGER NOT NULL DEFAULT 0,
+                updated_at      INTEGER NOT NULL,
+                origin          TEXT NOT NULL DEFAULT 'local',
+                lamport         INTEGER NOT NULL DEFAULT 0,
+                deleted_at      TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS invoice_items (
+                id          TEXT PRIMARY KEY,
+                invoice_id  TEXT NOT NULL REFERENCES invoices(id),
+                line_id     TEXT NOT NULL REFERENCES visit_lines(id),
+                name        TEXT NOT NULL,
+                kind        TEXT NOT NULL,
+                price_minor INTEGER NOT NULL,
+                cost_minor  INTEGER NOT NULL DEFAULT 0,
+                origin      TEXT NOT NULL DEFAULT 'local',
+                lamport     INTEGER NOT NULL DEFAULT 0,
+                deleted_at  TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(invoice_id);
+        "#,
+    },
 ];
