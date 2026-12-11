@@ -1,0 +1,516 @@
+use crate::db::{self, Line, Patient, Service, Visit};
+use crate::settings::Settings;
+use anyhow::Result;
+use money::{Currency, Money};
+use storage::Store;
+use ui_kit::theme::Theme;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleId {
+    Queue,
+    Consult,
+    Counter,
+    Today,
+    Chart,
+    Services,
+}
+
+impl ModuleId {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queue => "Queue",
+            Self::Consult => "Consult",
+            Self::Counter => "Counter",
+            Self::Today => "Today",
+            Self::Chart => "Chart",
+            Self::Services => "Services",
+        }
+    }
+    pub fn hotkey(self) -> &'static str {
+        match self {
+            Self::Queue => "F1",
+            Self::Consult => "F2",
+            Self::Counter => "F3",
+            Self::Today => "F4",
+            Self::Chart => "F5",
+            Self::Services => "F6",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Front,
+    Clinician,
+    Owner,
+}
+
+pub struct State {
+    pub store: Store,
+    pub settings: Settings,
+    pub currency: Currency,
+    pub theme: Theme,
+    pub theme_dirty: bool,
+    pub staff: String,
+    pub modules: Vec<ModuleId>,
+    pub active: usize,
+    pub search: String,
+    pub pinned_visit: Option<String>,
+    pub pinned_patient: Option<Patient>,
+    pub visits: Vec<Visit>,
+    pub lines: Vec<Line>,
+    /// Undelivered lines across all open visits: (visit id, patient, line).
+    pub open_lines: Vec<(String, String, Line)>,
+    pub services: Vec<Service>,
+    pub patients: Vec<Patient>,
+    pub selected: Vec<String>,
+    pub notice: Option<String>,
+    pub handover_block: bool,
+    pub hints: std::collections::HashSet<&'static str>,
+
+    // Form drafts. Plain Strings: this app is used by non-tech staff, so every
+    // field is a word they can edit, never a typed domain object.
+    pub new_name: String,
+    pub new_phone: String,
+    pub new_age: String,
+    pub new_sex: String,
+    pub new_allergies: String,
+    pub show_new: bool,
+    pub complaint: String,
+    pub bp: String,
+    pub pulse: String,
+    pub temperature: String,
+    pub plan: String,
+    pub tender: String,
+    pub method: String,
+}
+
+impl State {
+    pub fn new(store: Store, settings: Settings) -> Result<Self> {
+        let currency = settings.currency();
+        let theme = settings.theme();
+        let mut state = Self {
+            store,
+            settings,
+            currency,
+            theme,
+            theme_dirty: false,
+            staff: "Mary".to_owned(),
+            modules: ModuleId::front_modules(),
+            active: 0,
+            search: String::new(),
+            pinned_visit: None,
+            pinned_patient: None,
+            visits: Vec::new(),
+            lines: Vec::new(),
+            open_lines: Vec::new(),
+            services: Vec::new(),
+            patients: Vec::new(),
+            selected: Vec::new(),
+            notice: None,
+            handover_block: false,
+            hints: std::collections::HashSet::new(),
+            new_name: String::new(),
+            new_phone: String::new(),
+            new_age: String::new(),
+            new_sex: String::new(),
+            new_allergies: String::new(),
+            show_new: false,
+            complaint: String::new(),
+            bp: String::new(),
+            pulse: String::new(),
+            temperature: String::new(),
+            plan: String::new(),
+            tender: String::new(),
+            method: "cash".to_owned(),
+        };
+        state.refresh()?;
+        Ok(state)
+    }
+
+    pub fn role(&self) -> Role {
+        match self.staff.as_str() {
+            "Dr A" => Role::Clinician,
+            "Owner" => Role::Owner,
+            _ => Role::Front,
+        }
+    }
+
+    pub fn money(&self, minor: i64) -> String {
+        Money::new(minor, self.currency).format()
+    }
+
+    pub fn refresh(&mut self) -> Result<()> {
+        let conn = self.store.conn();
+        self.patients = db::patients(conn, "")?;
+        self.visits = db::visits(conn, db::now() - 7 * 86_400, 400)?;
+        self.services = db::services(conn)?;
+        if let Some(id) = self.pinned_visit.clone() {
+            self.lines = db::lines(conn, &id)?;
+            self.pinned_patient = self
+                .visits
+                .iter()
+                .find(|v| v.id == id)
+                .and_then(|v| db::patient_by_id(conn, &v.patient_id).ok().flatten());
+        } else {
+            self.lines.clear();
+            self.pinned_patient = None;
+        }
+        let conn = self.store.conn();
+        let mut open = Vec::new();
+        for visit in self.visits.iter().filter(|v| v.status != "done") {
+            for line in db::lines(conn, &visit.id)? {
+                if line.delivered_at.is_none() {
+                    open.push((visit.id.clone(), visit.patient_name.clone(), line));
+                }
+            }
+        }
+        self.open_lines = open;
+        Ok(())
+    }
+
+    pub fn next_patient(&mut self) {
+        self.pinned_visit = None;
+        self.pinned_patient = None;
+        self.lines.clear();
+        self.selected.clear();
+        self.handover_block = false;
+        self.complaint.clear();
+        self.plan.clear();
+        self.bp.clear();
+        self.pulse.clear();
+        self.temperature.clear();
+        self.tender.clear();
+        self.notice = Some("Next patient".to_owned());
+    }
+
+    pub fn pin(&mut self, visit_id: &str) -> Result<()> {
+        self.pinned_visit = Some(visit_id.to_owned());
+        self.selected.clear();
+        self.handover_block = false;
+        self.refresh()
+    }
+
+    pub fn set_modules_for_role(&mut self) {
+        self.modules = match self.role() {
+            Role::Front => ModuleId::front_modules(),
+            Role::Clinician => ModuleId::clinician_modules(),
+            Role::Owner => ModuleId::all_modules(),
+        };
+        if self.active >= self.modules.len() {
+            self.active = 0;
+        }
+    }
+
+    pub fn active_module(&self) -> ModuleId {
+        self.modules
+            .get(self.active)
+            .copied()
+            .unwrap_or(ModuleId::Queue)
+    }
+
+    pub fn open(&mut self, module: ModuleId) {
+        if let Some(index) = self.modules.iter().position(|m| *m == module) {
+            self.active = index;
+        }
+    }
+
+    pub fn check_in(&mut self, patient_id: &str, reason: &str) -> Result<()> {
+        let visit = db::create_visit(self.store.conn(), patient_id, reason, &self.staff)?;
+        if reason == "doctor" {
+            if let Some(service) = self.services.iter().find(|s| s.id == "svc-consult") {
+                db::add_line(
+                    self.store.conn(),
+                    &visit.id,
+                    service,
+                    if self.role() == Role::Clinician {
+                        &self.staff
+                    } else {
+                        ""
+                    },
+                    "",
+                )?;
+            }
+        }
+        self.new_name.clear();
+        self.new_phone.clear();
+        self.new_age.clear();
+        self.new_sex.clear();
+        self.new_allergies.clear();
+        self.show_new = false;
+        self.pin(&visit.id)?;
+        self.notice = Some(format!(
+            "Checked in #{} · {}",
+            visit.queue_no, visit.patient_name
+        ));
+        Ok(())
+    }
+
+    pub fn create_and_check_in(&mut self, reason: &str) -> Result<()> {
+        if self.new_name.trim().is_empty() {
+            self.notice = Some("Enter the patient's name".to_owned());
+            return Ok(());
+        }
+        let age = self.new_age.trim().parse::<i64>().ok();
+        let patient = db::create_patient(
+            self.store.conn(),
+            &self.new_name,
+            &self.new_phone,
+            age,
+            &self.new_sex,
+            &self.new_allergies,
+        )?;
+        self.check_in(&patient.id, reason)
+    }
+
+    pub fn send_to_doctor(&mut self, visit_id: &str) -> Result<()> {
+        db::set_visit_status(self.store.conn(), visit_id, "with_doctor")?;
+        self.pin(visit_id)?;
+        self.notice = Some("Sent to doctor".to_owned());
+        self.open(ModuleId::Consult);
+        Ok(())
+    }
+
+    pub fn finish_visit(&mut self) -> Result<()> {
+        let Some(visit_id) = self.pinned_visit.clone() else {
+            self.notice = Some("No patient selected".to_owned());
+            return Ok(());
+        };
+        let author = self.staff.clone();
+        let conn = self.store.conn();
+        if !self.complaint.trim().is_empty() {
+            db::add_note(conn, &visit_id, &author, "complaint", &self.complaint, true)?;
+        }
+        if !self.plan.trim().is_empty() {
+            db::add_note(conn, &visit_id, &author, "plan", &self.plan, true)?;
+        }
+        if !self.bp.trim().is_empty()
+            || !self.pulse.trim().is_empty()
+            || !self.temperature.trim().is_empty()
+        {
+            db::add_vitals(
+                conn,
+                &visit_id,
+                &self.bp,
+                &self.pulse,
+                &self.temperature,
+                &author,
+            )?;
+        }
+        db::set_visit_status(conn, &visit_id, "at_counter")?;
+        self.complaint.clear();
+        self.plan.clear();
+        self.bp.clear();
+        self.pulse.clear();
+        self.temperature.clear();
+        self.refresh()?;
+        self.notice = Some("Visit finished · sent to counter".to_owned());
+        self.open(ModuleId::Counter);
+        Ok(())
+    }
+
+    pub fn add_service(&mut self, service_id: &str) -> Result<()> {
+        let Some(visit_id) = self.pinned_visit.clone() else {
+            self.notice = Some("No patient selected".to_owned());
+            return Ok(());
+        };
+        let Some(service) = self.services.iter().find(|s| s.id == service_id).cloned() else {
+            return Ok(());
+        };
+        if service.requires_prescription
+            && service.kind == "drug"
+            && self
+                .pinned_patient
+                .as_ref()
+                .is_some_and(|p| !p.allergies.is_empty())
+        {
+            self.notice = Some(format!(
+                "Check allergy: {} · add anyway with prescriber",
+                self.pinned_patient
+                    .as_ref()
+                    .map(|p| p.allergies.as_str())
+                    .unwrap_or("")
+            ));
+        }
+        let prescriber = if self.role() == Role::Clinician {
+            self.staff.clone()
+        } else {
+            String::new()
+        };
+        let source = if prescriber.is_empty() {
+            "external".to_owned()
+        } else {
+            "this_visit".to_owned()
+        };
+        db::add_line(self.store.conn(), &visit_id, &service, &prescriber, &source)?;
+        self.refresh()?;
+        Ok(())
+    }
+
+    pub fn toggle(&mut self, line_id: &str) {
+        if let Some(index) = self.selected.iter().position(|id| id == line_id) {
+            self.selected.remove(index);
+        } else {
+            self.selected.push(line_id.to_owned());
+        }
+    }
+
+    pub fn select_all_to_pay(&mut self) {
+        self.selected = self
+            .lines
+            .iter()
+            .filter(|l| l.needs_payment())
+            .map(|l| l.id.clone())
+            .collect();
+    }
+
+    pub fn amount_due(&self) -> i64 {
+        self.lines
+            .iter()
+            .filter(|l| self.selected.contains(&l.id))
+            .map(|l| l.remaining_minor())
+            .sum()
+    }
+
+    pub fn take_payment(&mut self) -> Result<()> {
+        let Some(visit_id) = self.pinned_visit.clone() else {
+            return Ok(());
+        };
+        let tendered = Money::parse(self.tender.trim(), self.currency)
+            .map(|m| m.minor())
+            .unwrap_or(0);
+        if tendered <= 0 || self.selected.is_empty() {
+            self.notice = Some("Enter an amount and select an item".to_owned());
+            return Ok(());
+        }
+        let method = self.method.clone();
+        let selected = self.selected.clone();
+        db::add_payment(
+            self.store.conn(),
+            &visit_id,
+            &selected,
+            &method,
+            &self.staff,
+            tendered,
+        )?;
+        self.tender.clear();
+        self.selected.clear();
+        self.handover_block = false;
+        self.refresh()?;
+        self.notice = Some("Payment taken".to_owned());
+        Ok(())
+    }
+
+    pub fn pay_later(&mut self) -> Result<()> {
+        let Some(visit_id) = self.pinned_visit.clone() else {
+            return Ok(());
+        };
+        let ids: Vec<String> = self
+            .lines
+            .iter()
+            .filter(|l| l.needs_payment())
+            .map(|l| l.id.clone())
+            .collect();
+        db::mark_on_account(self.store.conn(), &visit_id, &ids, &self.staff)?;
+        self.selected.clear();
+        self.handover_block = false;
+        self.refresh()?;
+        self.notice = Some("Marked on account · treat now, pay later".to_owned());
+        Ok(())
+    }
+
+    pub fn undo_payment(&mut self) -> Result<()> {
+        let Some(visit_id) = self.pinned_visit.clone() else {
+            return Ok(());
+        };
+        let undone = db::reverse_last_payment(self.store.conn(), &visit_id)?;
+        self.notice = Some(if undone {
+            "Last payment reversed".to_owned()
+        } else {
+            "Nothing to reverse".to_owned()
+        });
+        self.refresh()
+    }
+
+    pub fn waive_selected(&mut self) -> Result<()> {
+        if self.role() != Role::Owner {
+            self.notice = Some("Owner approval needed".to_owned());
+            return Ok(());
+        }
+        for id in self.selected.clone() {
+            db::waive_line(self.store.conn(), &id, &self.staff, "owner waived")?;
+        }
+        self.selected.clear();
+        self.refresh()?;
+        self.notice = Some("Fee waived and recorded".to_owned());
+        Ok(())
+    }
+
+    pub fn serve_next(&mut self) -> Result<()> {
+        let next = self
+            .visits
+            .iter()
+            .find(|v| matches!(v.status.as_str(), "at_counter" | "waiting" | "with_doctor"))
+            .map(|v| v.id.clone());
+        if let Some(id) = next {
+            self.pin(&id)?;
+        } else {
+            self.notice = Some("Nobody at the counter".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn deliver(&mut self, line_id: &str) -> Result<()> {
+        db::mark_delivered(self.store.conn(), line_id, &self.staff)?;
+        self.refresh()?;
+        let all_done =
+            !self.lines.is_empty() && self.lines.iter().all(|l| l.delivered_at.is_some());
+        if all_done {
+            if let Some(id) = self.pinned_visit.clone() {
+                db::set_visit_status(self.store.conn(), &id, "done")?;
+            }
+            self.refresh()?;
+            self.notice = Some("Visit done · next patient".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn done(&mut self) -> Result<()> {
+        let unpaid: Vec<&Line> = self.lines.iter().filter(|l| l.needs_payment()).collect();
+        if !unpaid.is_empty() {
+            self.handover_block = true;
+            return Ok(());
+        }
+        let ids: Vec<String> = self.lines.iter().map(|l| l.id.clone()).collect();
+        for id in ids {
+            db::mark_delivered(self.store.conn(), &id, &self.staff)?;
+        }
+        if let Some(id) = self.pinned_visit.clone() {
+            db::set_visit_status(self.store.conn(), &id, "done")?;
+        }
+        self.pinned_visit = None;
+        self.handover_block = false;
+        self.refresh()?;
+        self.notice = Some("Done · next patient".to_owned());
+        Ok(())
+    }
+}
+
+impl ModuleId {
+    pub fn front_modules() -> Vec<Self> {
+        vec![Self::Queue, Self::Counter, Self::Today, Self::Chart]
+    }
+    pub fn clinician_modules() -> Vec<Self> {
+        vec![Self::Consult, Self::Queue, Self::Chart]
+    }
+    pub fn all_modules() -> Vec<Self> {
+        vec![
+            Self::Queue,
+            Self::Consult,
+            Self::Counter,
+            Self::Today,
+            Self::Chart,
+            Self::Services,
+        ]
+    }
+}

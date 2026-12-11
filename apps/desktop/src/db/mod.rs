@@ -1,0 +1,635 @@
+pub mod schema;
+pub mod types;
+
+pub use schema::{APPLICATION_ID, MIGRATIONS};
+pub use types::{Line, Note, Patient, Service, Visit};
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn day_label(secs: i64) -> String {
+    // Civil date from days since epoch (Howard Hinnant's algorithm).
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{:02} {:02} {}", d, m, year)
+}
+
+pub fn patients(conn: &Connection, query: &str) -> Result<Vec<Patient>> {
+    let like = format!("%{}%", query.trim());
+    let mut stmt = conn.prepare(
+        "SELECT id, full_name, COALESCE(phone,''), age, COALESCE(sex,''), COALESCE(allergies,'')
+           FROM patients
+          WHERE archived = 0 AND (?1 = '' OR full_name LIKE ?2 OR COALESCE(phone,'') LIKE ?2)
+          ORDER BY full_name LIMIT 300",
+    )?;
+    let rows = stmt.query_map(params![query.trim(), like], |r| {
+        Ok(Patient {
+            id: r.get(0)?,
+            full_name: r.get(1)?,
+            phone: r.get(2)?,
+            age: r.get(3)?,
+            sex: r.get(4)?,
+            allergies: r.get(5)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
+pub fn create_patient(
+    conn: &Connection,
+    name: &str,
+    phone: &str,
+    age: Option<i64>,
+    sex: &str,
+    allergies: &str,
+) -> Result<Patient> {
+    let patient = Patient {
+        id: new_id(),
+        full_name: name.trim().to_owned(),
+        phone: phone.trim().to_owned(),
+        age,
+        sex: sex.trim().to_owned(),
+        allergies: allergies.trim().to_owned(),
+    };
+    conn.execute(
+        "INSERT INTO patients (id, full_name, phone, age, sex, allergies) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            patient.id,
+            patient.full_name,
+            patient.phone,
+            patient.age,
+            patient.sex,
+            patient.allergies
+        ],
+    )?;
+    Ok(patient)
+}
+
+pub fn next_queue_no(conn: &Connection) -> Result<i64> {
+    let max: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(queue_no), 0) FROM visits WHERE opened_at >= ?1",
+        params![now() - 86_400],
+        |r| r.get(0),
+    )?;
+    Ok(max + 1)
+}
+
+pub fn create_visit(
+    conn: &Connection,
+    patient_id: &str,
+    reason: &str,
+    opened_by: &str,
+) -> Result<Visit> {
+    let visit = Visit {
+        id: new_id(),
+        patient_id: patient_id.to_owned(),
+        patient_name: String::new(),
+        queue_no: next_queue_no(conn)?,
+        opened_at: now(),
+        reason: reason.to_owned(),
+        status: "waiting".to_owned(),
+    };
+    conn.execute(
+        "INSERT INTO visits (id, patient_id, queue_no, opened_at, opened_by, reason, status)
+         VALUES (?1,?2,?3,?4,?5,?6,'waiting')",
+        params![
+            visit.id,
+            visit.patient_id,
+            visit.queue_no,
+            visit.opened_at,
+            opened_by,
+            visit.reason
+        ],
+    )?;
+    Ok(visit_by_id(conn, &visit.id)?.expect("the visit was just inserted"))
+}
+
+pub fn visit_by_id(conn: &Connection, id: &str) -> Result<Option<Visit>> {
+    conn.query_row(
+        "SELECT v.id, v.patient_id, p.full_name, v.queue_no, v.opened_at, v.reason, v.status
+           FROM visits v JOIN patients p ON p.id = v.patient_id
+          WHERE v.id = ?1 AND v.deleted_at IS NULL",
+        params![id],
+        |r| {
+            Ok(Visit {
+                id: r.get(0)?,
+                patient_id: r.get(1)?,
+                patient_name: r.get(2)?,
+                queue_no: r.get(3)?,
+                opened_at: r.get(4)?,
+                reason: r.get(5)?,
+                status: r.get(6)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub fn visits(conn: &Connection, since: i64, limit: i64) -> Result<Vec<Visit>> {
+    let mut stmt = conn.prepare(
+        "SELECT v.id, v.patient_id, p.full_name, v.queue_no, v.opened_at, v.reason, v.status
+           FROM visits v JOIN patients p ON p.id = v.patient_id
+          WHERE v.deleted_at IS NULL AND v.opened_at >= ?1
+          ORDER BY v.queue_no DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![since, limit], |r| {
+        Ok(Visit {
+            id: r.get(0)?,
+            patient_id: r.get(1)?,
+            patient_name: r.get(2)?,
+            queue_no: r.get(3)?,
+            opened_at: r.get(4)?,
+            reason: r.get(5)?,
+            status: r.get(6)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
+pub fn set_visit_status(conn: &Connection, id: &str, status: &str) -> Result<()> {
+    let closed = matches!(status, "done" | "void");
+    conn.execute(
+        "UPDATE visits SET status = ?2, closed_at = CASE WHEN ?3 THEN ?4 ELSE closed_at END WHERE id = ?1",
+        params![id, status, closed, if closed { now() } else { 0 }],
+    )?;
+    Ok(())
+}
+
+pub fn services(conn: &Connection) -> Result<Vec<Service>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, kind, price_minor, collect_before, requires_prescription
+           FROM services WHERE archived = 0 ORDER BY kind, name",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(Service {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            kind: r.get(2)?,
+            price_minor: r.get(3)?,
+            collect_before: r.get::<_, i64>(4)? != 0,
+            requires_prescription: r.get::<_, i64>(5)? != 0,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
+pub fn lines(conn: &Connection, visit_id: &str) -> Result<Vec<Line>> {
+    let mut stmt = conn.prepare(
+        "SELECT l.id, l.visit_id, l.kind, l.name, l.price_minor, l.collect_before,
+                COALESCE(l.dose,''), COALESCE(l.instructions,''),
+                COALESCE(l.prescriber,''), COALESCE(l.source,''), l.waived_by, l.delivered_at,
+                COALESCE((SELECT SUM(pl.amount_minor) FROM payment_lines pl
+                           JOIN payments p ON p.id = pl.payment_id
+                          WHERE pl.visit_line_id = l.id), 0),
+                EXISTS(SELECT 1 FROM payment_lines pl
+                         JOIN payments p ON p.id = pl.payment_id
+                        WHERE pl.visit_line_id = l.id AND p.method = 'on_account')
+           FROM visit_lines l
+          WHERE l.visit_id = ?1 AND l.deleted_at IS NULL
+          ORDER BY l.rowid",
+    )?;
+    let rows = stmt.query_map(params![visit_id], |r| {
+        Ok(Line {
+            id: r.get(0)?,
+            visit_id: r.get(1)?,
+            kind: r.get(2)?,
+            name: r.get(3)?,
+            price_minor: r.get(4)?,
+            collect_before: r.get::<_, i64>(5)? != 0,
+            dose: r.get(6)?,
+            instructions: r.get(7)?,
+            prescriber: r.get(8)?,
+            source: r.get(9)?,
+            waived_by: r.get(10)?,
+            delivered_at: r.get(11)?,
+            paid_minor: r.get(12)?,
+            on_account: r.get::<_, i64>(13)? != 0,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
+pub fn add_line(
+    conn: &Connection,
+    visit_id: &str,
+    service: &Service,
+    prescriber: &str,
+    source: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO visit_lines
+           (id, visit_id, kind, name, price_minor, collect_before, prescriber, source)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            new_id(),
+            visit_id,
+            service.kind,
+            service.name,
+            service.price_minor,
+            service.collect_before,
+            prescriber,
+            source
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn mark_delivered(conn: &Connection, line_id: &str, by: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE visit_lines SET delivered_at = ?2, delivered_by = ?3 WHERE id = ?1 AND delivered_at IS NULL",
+        params![line_id, now(), by],
+    )?;
+    Ok(())
+}
+
+pub fn waive_line(conn: &Connection, line_id: &str, by: &str, reason: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE visit_lines SET waived_by = ?2, waived_reason = ?3 WHERE id = ?1",
+        params![line_id, by, reason],
+    )?;
+    Ok(())
+}
+
+/// `storage::Store` exposes only a shared connection, so product transactions
+/// use explicit BEGIN/COMMIT rather than `Connection::transaction` (which needs
+/// `&mut`). Rollback on any error; nothing is half-written.
+fn tx<T>(conn: &Connection, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    match work(conn) {
+        Ok(value) => {
+            conn.execute_batch("COMMIT;")?;
+            Ok(value)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(e)
+        }
+    }
+}
+
+pub fn add_payment(
+    conn: &Connection,
+    visit_id: &str,
+    line_ids: &[String],
+    method: &str,
+    received_by: &str,
+    tendered_minor: i64,
+) -> Result<()> {
+    if line_ids.is_empty() || tendered_minor <= 0 {
+        return Ok(());
+    }
+    tx(conn, |conn| {
+        let payment_id = new_id();
+        conn.execute(
+            "INSERT INTO payments (id, visit_id, method, received_at, received_by) VALUES (?1,?2,?3,?4,?5)",
+            params![payment_id, visit_id, method, now(), received_by],
+        )?;
+        let mut left = tendered_minor;
+        for line_id in line_ids {
+            if left <= 0 {
+                break;
+            }
+            let price: i64 = conn.query_row(
+                "SELECT price_minor FROM visit_lines WHERE id = ?1",
+                params![line_id],
+                |r| r.get(0),
+            )?;
+            let paid: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(amount_minor),0) FROM payment_lines WHERE visit_line_id = ?1",
+                params![line_id],
+                |r| r.get(0),
+            )?;
+            let room = (price - paid).max(0).min(left);
+            if room > 0 {
+                conn.execute(
+                    "INSERT INTO payment_lines (id, payment_id, visit_line_id, amount_minor) VALUES (?1,?2,?3,?4)",
+                    params![new_id(), payment_id, line_id, room],
+                )?;
+                left -= room;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// "Treat now, pay later" marks the lines as on account without taking money.
+/// A zero-amount payment row is enough for the derived status to read On account.
+pub fn mark_on_account(
+    conn: &Connection,
+    visit_id: &str,
+    line_ids: &[String],
+    by: &str,
+) -> Result<()> {
+    if line_ids.is_empty() {
+        return Ok(());
+    }
+    tx(conn, |conn| {
+        let id = new_id();
+        conn.execute(
+            "INSERT INTO payments (id, visit_id, method, received_at, received_by, note)
+             VALUES (?1,?2,'on_account',?3,?4,'treat now, pay later')",
+            params![id, visit_id, now(), by],
+        )?;
+        for line_id in line_ids {
+            conn.execute(
+                "INSERT INTO payment_lines (id, payment_id, visit_line_id, amount_minor) VALUES (?1,?2,?3,0)",
+                params![new_id(), id, line_id],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+pub fn reverse_last_payment(conn: &Connection, visit_id: &str) -> Result<bool> {
+    let last: Option<(String, Vec<(String, i64)>)> = conn
+        .query_row(
+            "SELECT id, method FROM payments
+              WHERE visit_id = ?1 AND method != 'reversal'
+              ORDER BY rowid DESC LIMIT 1",
+            params![visit_id],
+            |r| r.get::<_, String>(0).map(|id| (id, ())),
+        )
+        .optional()?
+        .map(|(id, _)| (id, Vec::new()));
+    let Some((payment_id, _)) = last else {
+        return Ok(false);
+    };
+    let mut stmt = conn
+        .prepare("SELECT visit_line_id, amount_minor FROM payment_lines WHERE payment_id = ?1")?;
+    let parts = stmt
+        .query_map(params![payment_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    tx(conn, |conn| {
+        let reversal_id = new_id();
+        conn.execute(
+            "INSERT INTO payments (id, visit_id, method, received_at, note) VALUES (?1,?2,'reversal',?3,?4)",
+            params![reversal_id, visit_id, now(), format!("reverses {payment_id}")],
+        )?;
+        for (line_id, amount) in parts {
+            conn.execute(
+                "INSERT INTO payment_lines (id, payment_id, visit_line_id, amount_minor) VALUES (?1,?2,?3,?4)",
+                params![new_id(), reversal_id, line_id, -amount],
+            )?;
+        }
+        Ok(true)
+    })
+}
+
+pub fn add_note(
+    conn: &Connection,
+    visit_id: &str,
+    author: &str,
+    section: &str,
+    body: &str,
+    signed: bool,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO encounter_notes (id, visit_id, author, section, body, created_at, signed)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            new_id(),
+            visit_id,
+            author,
+            section,
+            body.trim(),
+            now(),
+            signed
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn notes(conn: &Connection, visit_id: &str) -> Result<Vec<Note>> {
+    let mut stmt = conn.prepare(
+        "SELECT section, body, author, signed FROM encounter_notes
+          WHERE visit_id = ?1 AND deleted_at IS NULL ORDER BY rowid",
+    )?;
+    let rows = stmt.query_map(params![visit_id], |r| {
+        Ok(Note {
+            section: r.get(0)?,
+            body: r.get(1)?,
+            author: r.get(2)?,
+            signed: r.get::<_, i64>(3)? != 0,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
+pub fn add_vitals(
+    conn: &Connection,
+    visit_id: &str,
+    bp: &str,
+    pulse: &str,
+    temperature: &str,
+    by: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO vitals (id, visit_id, bp, pulse, temperature, recorded_at, recorded_by)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![new_id(), visit_id, bp, pulse, temperature, now(), by],
+    )?;
+    Ok(())
+}
+
+pub fn collected_since(conn: &Connection, since: i64) -> Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(pl.amount_minor), 0)
+           FROM payment_lines pl JOIN payments p ON p.id = pl.payment_id
+          WHERE p.received_at >= ?1",
+        params![since],
+        |r| r.get(0),
+    )
+    .map_err(Into::into)
+}
+
+pub fn patient_by_id(conn: &Connection, id: &str) -> Result<Option<Patient>> {
+    conn.query_row(
+        "SELECT id, full_name, COALESCE(phone,''), age, COALESCE(sex,''), COALESCE(allergies,'')
+           FROM patients WHERE id = ?1 AND archived = 0",
+        params![id],
+        |r| {
+            Ok(Patient {
+                id: r.get(0)?,
+                full_name: r.get(1)?,
+                phone: r.get(2)?,
+                age: r.get(3)?,
+                sex: r.get(4)?,
+                allergies: r.get(5)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use storage::Store;
+
+    fn store() -> Store {
+        let mut store = Store::open_in_memory().expect("in-memory store");
+        store.migrate(MIGRATIONS).expect("migrations");
+        store
+    }
+
+    fn patient_and_visit(store: &Store, reason: &str) -> String {
+        let conn = store.conn();
+        let patient = create_patient(conn, "Anna N.", "0712000000", Some(34), "F", "penicillin")
+            .expect("patient");
+        create_visit(conn, &patient.id, reason, "Mary")
+            .expect("visit")
+            .id
+    }
+
+    fn service(store: &Store, id: &str) -> Service {
+        services(store.conn())
+            .expect("services")
+            .into_iter()
+            .find(|s| s.id == id)
+            .expect("seeded service")
+    }
+
+    #[test]
+    fn line_status_is_derived_from_payments() {
+        let store = store();
+        let visit_id = patient_and_visit(&store, "test");
+        let conn = store.conn();
+        let lab = service(&store, "svc-malaria");
+        add_line(conn, &visit_id, &lab, "", "").expect("line");
+
+        let line = lines(conn, &visit_id).expect("lines").remove(0);
+        assert_eq!(line.status(), "To pay");
+
+        add_payment(
+            conn,
+            &visit_id,
+            std::slice::from_ref(&line.id),
+            "cash",
+            "Mary",
+            1_000,
+        )
+        .expect("part payment");
+        assert_eq!(
+            lines(conn, &visit_id).expect("lines")[0].status(),
+            "Part paid"
+        );
+
+        add_payment(
+            conn,
+            &visit_id,
+            std::slice::from_ref(&line.id),
+            "cash",
+            "Mary",
+            1_000,
+        )
+        .expect("rest");
+        assert_eq!(lines(conn, &visit_id).expect("lines")[0].status(), "Paid ✓");
+
+        assert!(reverse_last_payment(conn, &visit_id).expect("reversal"));
+        assert_eq!(
+            lines(conn, &visit_id).expect("lines")[0].status(),
+            "Part paid"
+        );
+    }
+
+    #[test]
+    fn free_consultation_is_no_charge_and_keeps_its_price() {
+        let store = store();
+        let visit_id = patient_and_visit(&store, "doctor");
+        let conn = store.conn();
+        let consult = service(&store, "svc-consult");
+        add_line(conn, &visit_id, &consult, "Dr A", "this_visit").expect("line");
+        assert_eq!(
+            lines(conn, &visit_id).expect("lines")[0].status(),
+            "No charge"
+        );
+
+        conn.execute(
+            "UPDATE services SET price_minor = 5000 WHERE id = 'svc-consult'",
+            [],
+        )
+        .expect("price change");
+        let line = lines(conn, &visit_id).expect("lines").remove(0);
+        assert_eq!(line.price_minor, 0, "an old visit keeps its snapshot");
+        assert_eq!(line.status(), "No charge");
+    }
+
+    #[test]
+    fn items_can_be_paid_in_any_order() {
+        let store = store();
+        let visit_id = patient_and_visit(&store, "test");
+        let conn = store.conn();
+        let lab = service(&store, "svc-malaria");
+        let drug = service(&store, "svc-artemether");
+        add_line(conn, &visit_id, &lab, "", "").expect("lab line");
+        add_line(conn, &visit_id, &drug, "Dr A", "this_visit").expect("drug line");
+        let ids: Vec<String> = lines(conn, &visit_id)
+            .expect("lines")
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+
+        add_payment(conn, &visit_id, &[ids[1].clone()], "cash", "Mary", 3_500).expect("drug first");
+        let got = lines(conn, &visit_id).expect("lines");
+        assert_eq!(got[0].status(), "To pay");
+        assert_eq!(got[1].status(), "Paid ✓");
+
+        add_payment(
+            conn,
+            &visit_id,
+            &[ids[0].clone()],
+            "mobile_money",
+            "Mary",
+            2_000,
+        )
+        .expect("lab later");
+        let got = lines(conn, &visit_id).expect("lines");
+        assert_eq!(got[0].status(), "Paid ✓");
+        assert_eq!(got[1].status(), "Paid ✓");
+    }
+
+    #[test]
+    fn treat_now_pay_later_reads_on_account() {
+        let store = store();
+        let visit_id = patient_and_visit(&store, "test");
+        let conn = store.conn();
+        let lab = service(&store, "svc-malaria");
+        add_line(conn, &visit_id, &lab, "", "").expect("line");
+        let id = lines(conn, &visit_id).expect("lines")[0].id.clone();
+        mark_on_account(conn, &visit_id, &[id], "Mary").expect("on account");
+        assert_eq!(
+            lines(conn, &visit_id).expect("lines")[0].status(),
+            "On account"
+        );
+    }
+}

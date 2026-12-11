@@ -1,0 +1,38 @@
+// Actions are guarded first, then their error handled in a nested block. That
+// shape is deliberate: each non-tech action reads as one guarded step.
+#![allow(clippy::collapsible_if)]
+
+mod db;
+mod modules;
+mod settings;
+mod shell;
+mod state;
+mod theme;
+
+use std::process::ExitCode;
+use ui_shell::regions;
+
+fn main() -> ExitCode {
+    app_boot::run("clinic", |ctx| {
+        let mut store = storage::Store::open(ctx.data_path("clinic.db"))?;
+        store.claim_application_id(db::APPLICATION_ID)?;
+        store.migrate(db::MIGRATIONS)?;
+
+        let settings_path = ctx.config_path("settings.json");
+        let settings: settings::Settings = config::load_or_default(&settings_path)?;
+        let theme = settings.theme();
+        let state = state::State::new(store, settings)?;
+        let app = shell::ClinicShell::new(state, settings_path);
+
+        regions::run_app(
+            "Zedko Clinic",
+            theme,
+            theme::LIGHT,
+            theme::DARK,
+            shell::ClinicShell::window(),
+            app,
+            |ui, app| app.draw(ui),
+        )?;
+        Ok(())
+    })
+}

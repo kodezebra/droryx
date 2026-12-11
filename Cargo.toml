@@ -1,0 +1,51 @@
+# Zedko Clinic workspace root.
+#
+# A virtual manifest: the app lives in apps/desktop. Shared plumbing comes from
+# zedko-shared at a pinned revision — never a tag, never a branch. Sync is not
+# wired yet, but every synced table already carries its metadata columns.
+
+[workspace]
+resolver = "3"
+members = ["apps/desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+[workspace.dependencies]
+ui-kit = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+ui-shell = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+storage = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+config = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+app-boot = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+money = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+uuid = { version = "1.29.0", features = ["v7"] }
+
+# eframe's defaults switched from glow to wgpu in 0.36; taking them would
+# silently swap the renderer. Keep the explicit backend list.
+eframe = { version = "0.36.2", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "links",
+    "wayland",
+    "x11",
+] }
+egui = "0.36.2"
+egui_extras = { version = "0.36.2", features = ["svg"] }
+egui-lucide = "0.1.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

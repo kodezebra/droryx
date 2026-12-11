@@ -1,0 +1,20 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+description = "Zedko Clinic - outpatient clinic desktop app"
+
+[dependencies]
+anyhow.workspace = true
+app-boot.workspace = true
+config.workspace = true
+money.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+storage.workspace = true
+ui-kit = { workspace = true, features = ["widgets", "icons"] }
+ui-shell.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
