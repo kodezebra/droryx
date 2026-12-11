@@ -446,9 +446,8 @@ impl ClinicShell {
     }
 }
 
-/// Segmented control reused by the chart's reference-pane filter in Phase 4.
-#[allow(dead_code)]
-fn underline_tabs(
+/// Segmented control reused by the chart's reference-pane filter.
+pub(crate) fn underline_tabs(
     ui: &mut egui::Ui,
     id: egui::Id,
     tabs: &[(String, Icon, &'static str)],

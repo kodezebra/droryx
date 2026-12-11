@@ -1,8 +1,20 @@
-use super::{Module, hint, text_field};
-use crate::state::{ModuleId, State};
+use super::{Module, chip_toggle, status_badge, text_field};
+use crate::shell::underline_tabs;
+use crate::state::{ICD10, ModuleId, State};
 use ui_kit::components;
 use ui_kit::icons::Icon;
 use ui_shell::egui;
+
+const SYMPTOMS: [&str; 8] = [
+    "Fever",
+    "Cough",
+    "Headache",
+    "Fatigue",
+    "Nausea",
+    "Body aches",
+    "Rash",
+    "Abdominal pain",
+];
 
 pub struct Consult;
 
@@ -15,87 +27,265 @@ impl Module for Consult {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, state: &mut State) {
-        hint(
+        super::hint(
             ui,
             "consult",
-            "Tap what's wrong, add tests or medicine, then Finish visit.",
+            "Tap symptoms, find a diagnosis, add tests and medicine, then sign.",
             state,
         );
 
-        if state.pinned_visit.is_none() {
+        let Some(encounter) = state.active_encounter() else {
             components::empty_state_fill(
                 ui,
-                "No patient selected",
-                "Open a patient from the Queue and send them to the doctor.",
+                "No visit open",
+                "Open a patient from the lobby and send them to the doctor.",
             );
             return;
+        };
+
+        // Permanent patient context: name, second identifier, allergy.
+        ui.horizontal_wrapped(|ui| {
+            ui.label(components::semibold(format!(
+                "{} · {} y · {} · #{}",
+                encounter.patient_name,
+                state
+                    .pinned_patient
+                    .as_ref()
+                    .and_then(|patient| patient.age)
+                    .unwrap_or(0),
+                encounter.encounter_type,
+                encounter.queue_no
+            )));
+            if let Some(patient) = &state.pinned_patient {
+                if !patient.allergies.is_empty() {
+                    status_badge(ui, &format!("ALLERGY: {}", patient.allergies));
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        if ui.available_width() >= 1000.0 {
+            ui.columns(2, |columns| {
+                reference_pane(&mut columns[0], state);
+                action_pane(&mut columns[1], state);
+            });
+        } else {
+            reference_pane(ui, state);
+            ui.separator();
+            action_pane(ui, state);
         }
-        let patient = state.pinned_patient.clone();
-        if let Some(p) = &patient {
-            ui.horizontal(|ui| {
-                ui.label(components::semibold(format!(
-                    "{} · {} y",
-                    p.full_name,
-                    p.age.unwrap_or(0)
-                )));
-                if !p.allergies.is_empty() {
-                    super::status_badge(ui, &format!("ALLERGY: {}", p.allergies));
+    }
+}
+
+/// Left pane: the past that informs today's decision. Read-only, never a tab
+/// hunt — the three filters only change which history is shown.
+fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
+    components::section_title(ui, "Past visits & labs");
+    let tabs = [
+        ("All".to_owned(), Icon::DASHBOARD, "F1"),
+        ("Labs".to_owned(), Icon::BOXES, "F4"),
+        ("Meds".to_owned(), Icon::DOCUMENT, "F5"),
+    ];
+    if let Some(next) = underline_tabs(ui, egui::Id::new("chart_reference"), &tabs, state.chart_tab)
+    {
+        state.chart_tab = next;
+    }
+    ui.add_space(SPACING_SM);
+
+    components::card(ui, |ui| match state.chart_tab {
+        1 => {
+            components::caption(ui, "Laboratory observations, newest last.");
+            let labs = crate::db::fhir::observations(
+                state.store.conn(),
+                &encounter_id(state),
+                "laboratory",
+            )
+            .unwrap_or_default();
+            if labs.is_empty() {
+                components::empty_state(ui, "No labs yet", "Results appear here when recorded.");
+            } else {
+                for lab in labs {
+                    ui.horizontal(|ui| {
+                        ui.label(components::semibold(lab.display_name));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(components::numeric(lab.value_text));
+                            if !lab.unit.is_empty() {
+                                components::caption(ui, &lab.unit);
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        2 => {
+            components::caption(ui, "Active medicines from earlier visits.");
+            let meds =
+                crate::db::fhir::medication_requests(state.store.conn(), &encounter_id(state))
+                    .unwrap_or_default();
+            if meds.is_empty() {
+                components::empty_state(ui, "None", "No active medications on file.");
+            } else {
+                for med in meds {
+                    components::caption(ui, &format!("{} · {}", med.drug_name, med.dosage));
+                }
+            }
+        }
+        _ => {
+            components::caption(ui, "This and earlier encounters, newest first.");
+            let visits = crate::db::visits(state.store.conn(), 0, 30).unwrap_or_default();
+            let patient_id = state
+                .pinned_patient
+                .as_ref()
+                .map(|patient| patient.id.as_str());
+            let history: Vec<_> = visits
+                .iter()
+                .filter(|visit| patient_id.is_none_or(|id| visit.patient_id == id))
+                .take(8)
+                .collect();
+            if history.is_empty() {
+                components::empty_state(ui, "No past visits", "This is the first visit.");
+            } else {
+                for visit in history {
+                    ui.label(components::semibold(format!(
+                        "#{} · {}",
+                        visit.queue_no,
+                        crate::db::day_label(visit.opened_at)
+                    )));
+                    components::caption(ui, &visit.reason);
+                }
+            }
+            let vitals = crate::db::fhir::observations(
+                state.store.conn(),
+                &encounter_id(state),
+                "vital-signs",
+            )
+            .unwrap_or_default();
+            if !vitals.is_empty() {
+                ui.separator();
+                components::caption(ui, "Vitals this visit");
+                for vital in vitals {
+                    components::caption(
+                        ui,
+                        &format!(
+                            "{}: {} {}",
+                            vital.display_name, vital.value_text, vital.unit
+                        ),
+                    );
+                }
+            }
+        }
+    });
+}
+
+const SPACING_SM: f32 = 8.0;
+
+fn encounter_id(state: &State) -> String {
+    state
+        .active_encounter()
+        .map(|encounter| encounter.id)
+        .unwrap_or_default()
+}
+
+/// Right pane: everything needed to decide and sign, without leaving the
+/// screen. Money is never rendered here.
+fn action_pane(ui: &mut egui::Ui, state: &mut State) {
+    components::section_title(ui, "Today's consultation");
+
+    components::card(ui, |ui| {
+        ui.label(components::semibold("Chief complaint & symptoms"));
+        ui.horizontal_wrapped(|ui| {
+            for symptom in SYMPTOMS {
+                let active = state.symptom_chips.iter().any(|entry| entry == symptom);
+                if chip_toggle(ui, symptom, active) {
+                    state.toggle_symptom(symptom);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        components::field_label(ui, "Clinical notes");
+        ui.scope(|ui| {
+            components::focus_ring(ui);
+            ui.add_sized(
+                [ui.available_width(), 110.0],
+                egui::TextEdit::multiline(&mut state.complaint)
+                    .hint_text("Patient presents with…")
+                    .margin(egui::Margin::symmetric(10, 8)),
+            );
+        });
+    });
+
+    ui.add_space(SPACING_SM);
+    components::card(ui, |ui| {
+        ui.label(components::semibold("Diagnosis"));
+        components::caption(ui, "Type to search the checked-in ICD-10 list.");
+        let width = ui.available_width();
+        components::search_field_sized(
+            ui,
+            &mut state.diagnosis_query,
+            "Malaria / Typhoid…",
+            width,
+            38.0,
+        );
+        let query = state.diagnosis_query.trim().to_lowercase();
+        if !query.is_empty() {
+            let matches: Vec<_> = ICD10
+                .iter()
+                .filter(|(code, description)| {
+                    code.to_lowercase().contains(&query)
+                        || description.to_lowercase().contains(&query)
+                })
+                .take(6)
+                .collect();
+            ui.horizontal_wrapped(|ui| {
+                for (code, description) in matches {
+                    let label = format!("{code} · {description}");
+                    if ui.button(&label).clicked() {
+                        state.add_diagnosis(code, description);
+                    }
                 }
             });
         }
-        ui.add_space(8.0);
-
-        components::section_title(ui, "What's wrong?");
-        ui.horizontal_wrapped(|ui| {
-            for chip in ["Fever", "Headache", "Cough", "Stomach pain", "Rash"] {
-                if ui.button(chip).clicked() {
-                    if !state.complaint.is_empty() {
-                        state.complaint.push_str(", ");
-                    }
-                    state.complaint.push_str(chip);
+        let mut remove_diagnosis = None;
+        for (code, description) in &state.diagnoses {
+            let code_owned = code.clone();
+            ui.horizontal(|ui| {
+                status_badge(ui, code);
+                ui.label(description);
+                if ui.button("×").clicked() {
+                    remove_diagnosis = Some(code_owned);
                 }
-            }
-        });
-        text_field(ui, &mut state.complaint, "Or type what they said", 520.0);
+            });
+        }
+        if let Some(code) = remove_diagnosis {
+            state.diagnoses.retain(|(existing, _)| existing != &code);
+        }
+    });
 
-        ui.add_space(10.0);
-        components::section_title(ui, "Vitals");
-        ui.horizontal_wrapped(|ui| {
-            text_field(ui, &mut state.bp, "BP", 130.0);
-            text_field(ui, &mut state.pulse, "Pulse", 110.0);
-            text_field(ui, &mut state.temperature, "Temp", 110.0);
-        });
-
-        ui.add_space(10.0);
-        components::section_title(ui, "What you found & plan");
-        ui.horizontal_wrapped(|ui| {
-            for chip in ["Malaria", "Typhoid", "URI", "Review in 2 days"] {
-                if ui.button(chip).clicked() {
-                    if !state.plan.is_empty() {
-                        state.plan.push_str(", ");
-                    }
-                    state.plan.push_str(chip);
-                }
-            }
-        });
-        text_field(ui, &mut state.plan, "What should the patient do?", 520.0);
-
-        ui.add_space(10.0);
-        components::section_title(ui, "Tests & medicine");
-        let services = state.services.clone();
-        for kind in ["lab", "drug", "service"] {
-            let group: Vec<_> = services.iter().filter(|s| s.kind == kind).collect();
-            if group.is_empty() {
-                continue;
-            }
+    ui.add_space(SPACING_SM);
+    components::card(ui, |ui| {
+        ui.label(components::semibold("Orders · lab & pharmacy"));
+        let width = ui.available_width();
+        components::search_field_sized(
+            ui,
+            &mut state.order_query,
+            "Type a drug or test — e.g. Coartem, CBC",
+            width,
+            38.0,
+        );
+        let query = state.order_query.trim().to_lowercase();
+        if !query.is_empty() {
+            let services: Vec<_> = state
+                .services
+                .iter()
+                .filter(|service| service.name.to_lowercase().contains(&query))
+                .take(6)
+                .cloned()
+                .collect();
             ui.horizontal_wrapped(|ui| {
-                for s in group {
+                for service in services {
                     // No price on the doctor's screen — ever.
-                    if ui
-                        .add_sized([140.0, 44.0], egui::Button::new(s.name.as_str()))
-                        .clicked()
-                    {
-                        if let Err(e) = state.add_service(&s.id) {
+                    if ui.button(format!("+ {}", service.name)).clicked() {
+                        if let Err(e) = state.add_order(&service.id) {
                             state.notice = Some(e.to_string());
                         }
                     }
@@ -103,11 +293,41 @@ impl Module for Consult {
             });
         }
 
-        ui.add_space(14.0);
-        if components::primary_button(ui, "Finish visit").clicked() {
-            if let Err(e) = state.finish_visit() {
+        if state.order_drafts.is_empty() {
+            components::empty_state(ui, "No orders", "Search above to add tests or medicine.");
+        } else {
+            ui.add_space(4.0);
+            components::table_header(ui, "Item");
+            let mut remove_order = None;
+            for index in 0..state.order_drafts.len() {
+                let order = &mut state.order_drafts[index];
+                let kind = order.kind.clone();
+                ui.horizontal(|ui| {
+                    ui.label(components::semibold(order.name.clone()))
+                        .on_hover_text(&kind);
+                    text_field(ui, &mut order.dose, "dose", 72.0);
+                    text_field(ui, &mut order.frequency, "freq", 64.0);
+                    ui.add(egui::DragValue::new(&mut order.days).range(1..=90));
+                    if ui.button("×").clicked() {
+                        remove_order = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove_order {
+                state.remove_order(index);
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if ui.button("Save draft").clicked() {
+            state.save_draft();
+        }
+        if components::primary_action(ui, "Sign & Send to Pharmacy ✓", 44.0).clicked() {
+            if let Err(e) = state.sign_consult() {
                 state.notice = Some(e.to_string());
             }
         }
-    }
+    });
 }
