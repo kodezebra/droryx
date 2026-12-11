@@ -120,9 +120,36 @@ pub(crate) fn unit_input(
     .inner
 }
 
+/// Three-step progress, drawn as words with a number, not colour alone.
+pub(crate) fn progress_dots(ui: &mut egui::Ui, step: usize, labels: &[&str]) {
+    let palette = theme::current(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        for (index, label) in labels.iter().enumerate() {
+            let ink = if index == step {
+                palette.accent_ink()
+            } else if index < step {
+                palette.success
+            } else {
+                palette.text_muted
+            };
+            let mark = if index < step {
+                "✓".to_owned()
+            } else {
+                (index + 1).to_string()
+            };
+            ui.label(
+                egui::RichText::new(format!("{mark} {label}"))
+                    .size(13.0)
+                    .color(egui::Color32::from(ink)),
+            );
+            if index + 1 < labels.len() {
+                ui.label("→");
+            }
+        }
+    });
+}
+
 /// A toggleable symptom pill. The plus or tick is a word, not an icon alone.
-/// Consumed by the consultation workspace in the next phase.
-#[allow(dead_code)]
 pub(crate) fn chip_toggle(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let palette = theme::current(ui.ctx());
     let text = if active {
