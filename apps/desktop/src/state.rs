@@ -197,6 +197,7 @@ pub struct State {
     pub diagnoses: Vec<(String, String)>,
     pub order_query: String,
     pub order_drafts: Vec<OrderDraft>,
+    pub wizard_step: usize,
 }
 
 impl State {
@@ -258,6 +259,7 @@ impl State {
             diagnoses: Vec::new(),
             order_query: String::new(),
             order_drafts: Vec::new(),
+            wizard_step: 0,
         };
         state.refresh()?;
         Ok(state)
@@ -658,6 +660,25 @@ impl State {
 
     pub fn save_draft(&mut self) {
         self.notice = Some("Draft saved on this computer".to_owned());
+    }
+
+    pub fn wizard_next(&mut self) -> Result<()> {
+        if self.wizard_step == 0 && self.new_name.trim().is_empty() {
+            self.notice = Some("Enter the patient's name first".to_owned());
+            return Ok(());
+        }
+        self.wizard_step = (self.wizard_step + 1).min(2);
+        Ok(())
+    }
+
+    pub fn wizard_prev(&mut self) {
+        self.wizard_step = self.wizard_step.saturating_sub(1);
+    }
+
+    pub fn wizard_commit(&mut self, reason: &str) -> Result<()> {
+        self.create_and_check_in(reason)?;
+        self.wizard_step = 0;
+        Ok(())
     }
 
     /// Sign the note and route the patient. Every appended row gets its FHIR
@@ -1121,6 +1142,25 @@ mod tests {
             "drafts are cleared after signing"
         );
         assert!(state.symptom_chips.is_empty());
+    }
+
+    #[test]
+    fn intake_wizard_advances_only_with_a_name_and_commits_one_visit() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        state.show_new = true;
+        state.wizard_next().expect("step");
+        assert_eq!(state.wizard_step, 0, "name is required before step two");
+        state.new_name = "Grace M.".to_owned();
+        state.wizard_next().expect("step two");
+        assert_eq!(state.wizard_step, 1);
+        state.wizard_next().expect("step three");
+        assert_eq!(state.wizard_step, 2);
+        state.wizard_commit("test").expect("commit");
+        assert_eq!(state.wizard_step, 0);
+        assert!(!state.show_new);
+        assert_eq!(state.board.len(), 1);
     }
 
     fn create_test_patient(state: &mut State) -> String {

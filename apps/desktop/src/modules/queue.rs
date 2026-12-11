@@ -1,4 +1,4 @@
-use super::{Module, hint, status_badge, text_field};
+use super::{Module, hint, progress_dots, status_badge, text_field};
 use crate::db::fhir::Encounter;
 use crate::state::{ModuleId, State};
 use ui_kit::components;
@@ -44,45 +44,65 @@ impl Module for Queue {
         if state.show_new {
             components::card(ui, |ui| {
                 ui.label(components::semibold("New patient"));
-                ui.horizontal_wrapped(|ui| {
-                    text_field(ui, &mut state.new_name, "Full name", 220.0);
-                    text_field(ui, &mut state.new_phone, "Phone", 160.0);
-                    text_field(ui, &mut state.new_age, "Age", 80.0);
-                    text_field(ui, &mut state.new_sex, "Sex", 80.0);
-                });
-                text_field(
-                    ui,
-                    &mut state.new_allergies,
-                    "Allergies (leave blank if none)",
-                    420.0,
-                );
+                progress_dots(ui, state.wizard_step, &["Identity", "Contact", "Visit"]);
                 ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_sized([150.0, 44.0], egui::Button::new("See a doctor"))
-                        .clicked()
-                    {
-                        if let Err(e) = state.create_and_check_in("doctor") {
-                            state.notice = Some(e.to_string());
+                match state.wizard_step {
+                    0 => {
+                        ui.horizontal_wrapped(|ui| {
+                            text_field(ui, &mut state.new_name, "Full name", 220.0);
+                            text_field(ui, &mut state.new_age, "Age", 80.0);
+                            text_field(ui, &mut state.new_sex, "Sex", 80.0);
+                        });
+                        if ui
+                            .add_sized([120.0, 44.0], egui::Button::new("Next →"))
+                            .clicked()
+                        {
+                            if let Err(e) = state.wizard_next() {
+                                state.notice = Some(e.to_string());
+                            }
                         }
                     }
-                    if ui
-                        .add_sized([130.0, 44.0], egui::Button::new("Test only"))
-                        .clicked()
-                    {
-                        if let Err(e) = state.create_and_check_in("test") {
-                            state.notice = Some(e.to_string());
+                    1 => {
+                        text_field(ui, &mut state.new_phone, "Phone", 200.0);
+                        text_field(
+                            ui,
+                            &mut state.new_allergies,
+                            "Allergies (leave blank if none)",
+                            420.0,
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("← Back").clicked() {
+                                state.wizard_prev();
+                            }
+                            if ui.button("Next →").clicked() {
+                                let _ = state.wizard_next();
+                            }
+                        });
+                    }
+                    _ => {
+                        components::caption(ui, "What brings them in?");
+                        ui.horizontal_wrapped(|ui| {
+                            let reasons = [
+                                ("See a doctor", "doctor"),
+                                ("Test only", "test"),
+                                ("Medicine only", "medicine"),
+                            ];
+                            for (label, reason) in reasons {
+                                if ui
+                                    .add_sized([150.0, 44.0], egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    if let Err(e) = state.wizard_commit(reason) {
+                                        state.notice = Some(e.to_string());
+                                    }
+                                }
+                            }
+                        });
+                        if ui.button("← Back").clicked() {
+                            state.wizard_prev();
                         }
                     }
-                    if ui
-                        .add_sized([150.0, 44.0], egui::Button::new("Medicine only"))
-                        .clicked()
-                    {
-                        if let Err(e) = state.create_and_check_in("medicine") {
-                            state.notice = Some(e.to_string());
-                        }
-                    }
-                });
+                }
             });
         }
 

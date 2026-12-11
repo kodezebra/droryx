@@ -8,8 +8,8 @@
 //! Nothing here changes how money is stored. Prices and totals are integer
 //! minor units, and no mutable `paid` flag exists on an invoice.
 
-// The read helpers are consumed by the hybrid UI phases that follow this data
-// spine. Keep the module warning-clean until those screens are wired.
+// The projection structs are complete resource shapes for a future FHIR
+// export; not every field is read by today's screens.
 #![allow(dead_code)]
 
 use super::{new_id, now};
