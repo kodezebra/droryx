@@ -60,6 +60,93 @@ pub(crate) fn text_field(
     .inner
 }
 
+/// A labelled single-line field with a unit suffix and an optional inline
+/// warning. Border colour is the only validation cue; there is no popup.
+pub(crate) fn unit_input(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    unit: &str,
+    warning: Option<&str>,
+    width: f32,
+) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        components::field_label(ui, label);
+        ui.horizontal(|ui| {
+            let palette = theme::current(ui.ctx());
+            let response = ui
+                .scope(|ui| {
+                    components::focus_ring(ui);
+                    ui.add_sized(
+                        [width, 38.0],
+                        egui::TextEdit::singleline(value)
+                            .hint_text(hint)
+                            .margin(egui::Margin::symmetric(10, 8)),
+                    )
+                })
+                .inner;
+            let ink = if warning.is_some() {
+                palette.warning
+            } else if response.has_focus() {
+                palette.accent
+            } else {
+                palette.border_strong
+            };
+            ui.painter().rect_stroke(
+                response.rect.expand(1.0),
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(
+                    if response.has_focus() { 1.5 } else { 1.0 },
+                    egui::Color32::from(ink),
+                ),
+                egui::StrokeKind::Inside,
+            );
+            if !unit.is_empty() {
+                components::caption(ui, unit);
+            }
+            if let Some(message) = warning {
+                ui.label(
+                    egui::RichText::new(message)
+                        .size(11.5)
+                        .color(egui::Color32::from(ink)),
+                );
+            }
+            response
+        })
+        .inner
+    })
+    .inner
+}
+
+/// A toggleable symptom pill. The plus or tick is a word, not an icon alone.
+/// Consumed by the consultation workspace in the next phase.
+#[allow(dead_code)]
+pub(crate) fn chip_toggle(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let palette = theme::current(ui.ctx());
+    let text = if active {
+        format!("✓ {label}")
+    } else {
+        format!("+ {label}")
+    };
+    let fill = if active {
+        egui::Color32::from(palette.accent_soft)
+    } else {
+        ui.visuals().widgets.inactive.bg_fill
+    };
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).size(13.0).color(if active {
+            egui::Color32::from(palette.accent_ink())
+        } else {
+            egui::Color32::from(palette.text)
+        }))
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(16)),
+    )
+    .clicked()
+}
+
 /// Status is a word first; colour only reinforces it.
 pub(crate) fn status_badge(ui: &mut egui::Ui, word: &str) {
     let palette = theme::current(ui.ctx());

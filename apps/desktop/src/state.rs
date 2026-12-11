@@ -1,3 +1,4 @@
+use crate::db::fhir::Encounter;
 use crate::db::{self, Line, Patient, Service, Visit};
 use crate::settings::Settings;
 use anyhow::Result;
@@ -117,6 +118,7 @@ pub struct State {
     pub pinned_visit: Option<String>,
     pub pinned_patient: Option<Patient>,
     pub visits: Vec<Visit>,
+    pub board: Vec<Encounter>,
     pub lines: Vec<Line>,
     /// Undelivered lines across all open visits: (visit id, patient, line).
     pub open_lines: Vec<(String, String, Line)>,
@@ -150,6 +152,15 @@ pub struct State {
     pub plan: String,
     pub tender: String,
     pub method: String,
+
+    // Mode A: the live lobby and its slide-over quick drawer. Drafts stay as
+    // strings until the nurse saves or the drawer closes; nothing is typed
+    // into a domain object while the key is still being pressed.
+    pub selected_encounter: Option<String>,
+    pub triage_temp: String,
+    pub triage_sys: String,
+    pub triage_dia: String,
+    pub triage_pulse: String,
 }
 
 impl State {
@@ -170,6 +181,7 @@ impl State {
             pinned_visit: None,
             pinned_patient: None,
             visits: Vec::new(),
+            board: Vec::new(),
             lines: Vec::new(),
             open_lines: Vec::new(),
             services: Vec::new(),
@@ -199,6 +211,11 @@ impl State {
             plan: String::new(),
             tender: String::new(),
             method: "cash".to_owned(),
+            selected_encounter: None,
+            triage_temp: String::new(),
+            triage_sys: String::new(),
+            triage_dia: String::new(),
+            triage_pulse: String::new(),
         };
         state.refresh()?;
         Ok(state)
@@ -220,6 +237,7 @@ impl State {
         let conn = self.store.conn();
         self.patients = db::patients(conn, "")?;
         self.visits = db::visits(conn, db::now() - 7 * 86_400, 400)?;
+        self.board = db::fhir::board(conn)?;
         self.services = db::services(conn)?;
         if let Some(id) = self.pinned_visit.clone() {
             self.lines = db::lines(conn, &id)?;
@@ -246,6 +264,8 @@ impl State {
     }
 
     pub fn next_patient(&mut self) {
+        self.selected_encounter = None;
+        self.clear_triage_draft();
         self.pinned_visit = None;
         self.pinned_patient = None;
         self.lines.clear();
@@ -265,6 +285,153 @@ impl State {
         self.selected.clear();
         self.handover_block = false;
         self.refresh()
+    }
+
+    pub fn clear_triage_draft(&mut self) {
+        self.triage_temp.clear();
+        self.triage_sys.clear();
+        self.triage_dia.clear();
+        self.triage_pulse.clear();
+    }
+
+    pub fn selected_encounter(&self) -> Option<&Encounter> {
+        self.board
+            .iter()
+            .find(|encounter| Some(&encounter.id) == self.selected_encounter.as_ref())
+    }
+
+    /// Open the quick drawer for an encounter and pin its underlying visit so
+    /// the right workspace and the drawer always describe the same patient.
+    pub fn open_drawer(&mut self, encounter_id: &str) -> Result<()> {
+        let encounter = self
+            .board
+            .iter()
+            .find(|encounter| encounter.id == encounter_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("encounter not found"))?;
+        self.selected_encounter = Some(encounter.id.clone());
+        self.clear_triage_draft();
+        self.pin(&encounter.visit_id)
+    }
+
+    pub fn close_drawer(&mut self) -> Result<()> {
+        self.save_triage()?;
+        self.selected_encounter = None;
+        self.clear_triage_draft();
+        Ok(())
+    }
+
+    /// Append the vitals typed in the drawer. The legacy `vitals` row keeps
+    /// the old screens working; the observation rows feed the chart and FHIR.
+    pub fn save_triage(&mut self) -> Result<()> {
+        let Some(encounter) = self.selected_encounter().cloned() else {
+            return Ok(());
+        };
+        let temp = self.triage_temp.trim().to_owned();
+        let sys = self.triage_sys.trim().to_owned();
+        let dia = self.triage_dia.trim().to_owned();
+        let pulse = self.triage_pulse.trim().to_owned();
+        if temp.is_empty() && sys.is_empty() && dia.is_empty() && pulse.is_empty() {
+            return Ok(());
+        }
+        let conn = self.store.conn();
+        if let Ok(value) = temp.parse::<f64>() {
+            db::fhir::add_observation(
+                conn,
+                &encounter.id,
+                &encounter.patient_id,
+                "vital-signs",
+                "TEMP",
+                "Body Temperature",
+                Some(value),
+                &temp,
+                "°C",
+                if value > 38.0 { "H" } else { "" },
+                &self.staff,
+            )?;
+        }
+        if let Ok(value) = sys.parse::<f64>() {
+            db::fhir::add_observation(
+                conn,
+                &encounter.id,
+                &encounter.patient_id,
+                "vital-signs",
+                "BP_SYS",
+                "Systolic Blood Pressure",
+                Some(value),
+                &sys,
+                "mmHg",
+                if value > 140.0 { "H" } else { "" },
+                &self.staff,
+            )?;
+        }
+        if let Ok(value) = dia.parse::<f64>() {
+            db::fhir::add_observation(
+                conn,
+                &encounter.id,
+                &encounter.patient_id,
+                "vital-signs",
+                "BP_DIA",
+                "Diastolic Blood Pressure",
+                Some(value),
+                &dia,
+                "mmHg",
+                if value > 90.0 { "H" } else { "" },
+                &self.staff,
+            )?;
+        }
+        if let Ok(value) = pulse.parse::<f64>() {
+            db::fhir::add_observation(
+                conn,
+                &encounter.id,
+                &encounter.patient_id,
+                "vital-signs",
+                "PULSE",
+                "Pulse",
+                Some(value),
+                &pulse,
+                "bpm",
+                "",
+                &self.staff,
+            )?;
+        }
+        db::add_vitals(
+            conn,
+            &encounter.visit_id,
+            &format!("{sys}/{dia}"),
+            &pulse,
+            &temp,
+            &self.staff,
+        )?;
+        self.clear_triage_draft();
+        self.refresh()?;
+        self.notice = Some("Vitals saved".to_owned());
+        Ok(())
+    }
+
+    /// Leave the drawer for the full chart. The visit stays pinned, and any
+    /// vitals already typed are saved on the way out.
+    pub fn open_chart(&mut self) -> Result<()> {
+        self.save_triage()?;
+        self.selected_encounter = None;
+        self.clear_triage_draft();
+        self.open_station(Station::Doctor);
+        Ok(())
+    }
+
+    /// Move the selected patient to a station. Draft vitals are saved with the
+    /// route so a nurse never loses measurements by pressing the next action.
+    pub fn route_selected(&mut self, station: &str) -> Result<()> {
+        let Some(encounter) = self.selected_encounter().cloned() else {
+            self.notice = Some("Select a patient first".to_owned());
+            return Ok(());
+        };
+        self.save_triage()?;
+        db::fhir::set_status(self.store.conn(), &encounter.visit_id, station)?;
+        self.selected_encounter = None;
+        self.refresh()?;
+        self.notice = Some(format!("Sent to {station}"));
+        Ok(())
     }
 
     pub fn stations(&self) -> Vec<Station> {
@@ -310,6 +477,7 @@ impl State {
 
     pub fn check_in(&mut self, patient_id: &str, reason: &str) -> Result<()> {
         let visit = db::create_visit(self.store.conn(), patient_id, reason, &self.staff)?;
+        db::fhir::ensure_encounter(self.store.conn(), &visit.id)?;
         if reason == "doctor" {
             if let Some(service) = self.services.iter().find(|s| s.id == "svc-consult") {
                 db::add_line(
@@ -686,5 +854,57 @@ impl ModuleId {
             Self::Chart,
             Self::Services,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::MIGRATIONS;
+    use crate::settings::Settings;
+    use storage::Store;
+
+    #[test]
+    fn triage_saves_vitals_and_routes_the_patient() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        let patient = create_test_patient(&mut state);
+        state.check_in(&patient, "test").expect("check in");
+
+        let encounter = state.board[0].clone();
+        state.open_drawer(&encounter.id).expect("drawer");
+        state.triage_temp = "38.4".to_owned();
+        state.triage_sys = "120".to_owned();
+        state.triage_dia = "80".to_owned();
+        state.triage_pulse = "92".to_owned();
+        state.route_selected("doctor").expect("route");
+
+        let vitals = db::fhir::observations(state.store.conn(), &encounter.id, "vital-signs")
+            .expect("observations");
+        assert_eq!(vitals.len(), 4);
+        assert!(
+            vitals
+                .iter()
+                .any(|o| o.code == "TEMP" && o.abnormal_flag == "H")
+        );
+        let after = db::fhir::encounter_by_visit(state.store.conn(), &encounter.visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(after.status, "doctor");
+        assert!(state.selected_encounter.is_none(), "drawer closes on route");
+    }
+
+    fn create_test_patient(state: &mut State) -> String {
+        let patient = db::create_patient(
+            state.store.conn(),
+            "Sarah Nambi",
+            "0700000000",
+            Some(28),
+            "F",
+            "",
+        )
+        .expect("patient");
+        patient.id
     }
 }
