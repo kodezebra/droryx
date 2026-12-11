@@ -156,9 +156,17 @@ impl ClinicShell {
         }
 
         regions::workspace(ui, |ui| {
-            if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active) {
-                module.draw(ui, &mut self.state);
-            }
+            // The workspace is the only scrolling region. Pinned chrome (top
+            // bar, station rail, status, visit workspace) never scrolls with
+            // the page. `auto_shrink(false)` keeps full-width boards and the
+            // chart's two columns from narrowing when a scrollbar appears.
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active) {
+                        module.draw(ui, &mut self.state);
+                    }
+                });
         });
     }
 

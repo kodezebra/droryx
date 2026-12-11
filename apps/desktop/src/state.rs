@@ -459,7 +459,15 @@ impl State {
         self.save_triage()?;
         self.selected_encounter = None;
         self.clear_triage_draft();
-        self.open_station(Station::Doctor);
+        // A front-desk user cannot reach the Doctor station, but the drawer
+        // still offers "Open Full Chart". Send them to the read-only chart
+        // instead of dropping the click.
+        let target = if self.stations().contains(&Station::Doctor) {
+            Station::Doctor
+        } else {
+            Station::Chart
+        };
+        self.open_station(target);
         Ok(())
     }
 
