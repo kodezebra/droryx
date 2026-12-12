@@ -270,20 +270,6 @@ impl Station {
         }
     }
 
-    pub fn hotkey(self) -> &'static str {
-        match self {
-            Self::Lobby => "F1",
-            Self::Triage => "F2",
-            Self::Doctor => "F3",
-            Self::Lab => "F4",
-            Self::Pharmacy => "F5",
-            Self::Counter => "F6",
-            Self::Today => "F7",
-            Self::Chart => "F8",
-            Self::Services => "F9",
-        }
-    }
-
     /// Every station a role may reach. Clinical stations are hidden from the
     /// front desk and money is hidden from the clinician by the screens, not
     /// by the rail: the rail only decides where a person can go.
@@ -545,10 +531,10 @@ impl State {
         };
         let conn = self.store.conn();
         let mut open = Vec::new();
-        for visit in self.visits.iter().filter(|v| v.status != "done") {
-            for line in db::lines(conn, &visit.id)? {
+        for (visit_id, patient_name) in db::open_visit_ids(conn)? {
+            for line in db::lines(conn, &visit_id)? {
                 if line.delivered_at.is_none() {
-                    open.push((visit.id.clone(), visit.patient_name.clone(), line));
+                    open.push((visit_id.clone(), patient_name.clone(), line));
                 }
             }
         }
@@ -557,6 +543,7 @@ impl State {
     }
 
     pub fn next_patient(&mut self) {
+        self.close_forms();
         self.selected_encounter = None;
         self.clear_triage_draft();
         self.pinned_visit = None;
@@ -579,6 +566,12 @@ impl State {
     }
 
     pub fn pin(&mut self, visit_id: &str) -> Result<()> {
+        // Reopening the same visit is not a new patient context. Clearing the
+        // drafts here used to throw away a note the doctor was still typing
+        // whenever they glanced at the Lobby and came back.
+        if self.pinned_visit.as_deref() == Some(visit_id) {
+            return self.refresh();
+        }
         self.pinned_visit = Some(visit_id.to_owned());
         self.selected.clear();
         self.handover_block = false;
@@ -767,27 +760,33 @@ impl State {
             Role::Pharmacy => ModuleId::pharmacy_modules(),
             Role::Owner => ModuleId::all_modules(),
         };
+        // A hat always opens on its own station. Lobby is reachable by every
+        // role, so the old "only move if the station is unreachable" rule kept
+        // a nurse who switched to Dr A on the queue board with no note form.
+        let landing = match self.role() {
+            Role::Clinician => Station::Doctor,
+            Role::Lab => Station::Lab,
+            Role::Pharmacy => Station::Pharmacy,
+            _ => Station::Lobby,
+        };
         let stations = self.stations();
-        if !stations.contains(&self.station) {
-            // Land on the hat's own station, not just the first reachable one:
-            // a Lab hat opens on Lab, a Pharmacy hat on Pharmacy.
-            let landing = match self.role() {
-                Role::Clinician => Station::Doctor,
-                Role::Lab => Station::Lab,
-                Role::Pharmacy => Station::Pharmacy,
-                _ => Station::Lobby,
-            };
-            self.station = if stations.contains(&landing) {
-                landing
-            } else {
-                stations.first().copied().unwrap_or(Station::Lobby)
-            };
-        }
+        self.station = if stations.contains(&landing) {
+            landing
+        } else {
+            stations.first().copied().unwrap_or(Station::Lobby)
+        };
         self.active = self
             .modules
             .iter()
             .position(|m| *m == self.station.module())
             .unwrap_or(0);
+        // Putting on the Doctor hat is the same handoff as opening the Doctor
+        // rail item: a held note must be on screen when the doctor sits down.
+        if self.station == Station::Doctor {
+            if let Err(error) = self.load_consult_draft() {
+                self.notice = Some(format!("Could not restore draft: {error}"));
+            }
+        }
     }
 
     pub fn open_station(&mut self, station: Station) {
@@ -880,10 +879,18 @@ impl State {
     }
 
     pub fn send_to_doctor(&mut self, visit_id: &str) -> Result<()> {
-        db::set_visit_status(self.store.conn(), visit_id, "with_doctor")?;
+        // Write the board and the legacy ledger together. A legacy-only write
+        // left the patient in Waiting on the live board, so staff sent them
+        // twice and the doctor's queue never filled.
+        db::fhir::set_status(self.store.conn(), visit_id, "doctor")?;
         self.pin(visit_id)?;
         self.notice = Some("Sent to doctor".to_owned());
-        self.open_station(Station::Doctor);
+        // Only a hat that can actually chart follows the patient into Doctor.
+        // Front stays on a reachable station with the visit pinned, so the
+        // handoff never strands the rail on a station that does not exist.
+        if self.stations().contains(&Station::Doctor) {
+            self.open_station(Station::Doctor);
+        }
         Ok(())
     }
 
@@ -980,6 +987,37 @@ impl State {
         self.create_and_check_in(reason)?;
         self.wizard_step = 0;
         Ok(())
+    }
+
+    fn clear_new_patient_form(&mut self) {
+        self.wizard_step = 0;
+        self.new_name.clear();
+        self.new_phone.clear();
+        self.new_age.clear();
+        self.new_sex.clear();
+        self.new_allergies.clear();
+    }
+
+    /// Escape and Next patient close an open form and drop its draft. A
+    /// half-entered patient must never reappear on the next visit.
+    pub fn close_forms(&mut self) {
+        self.show_new = false;
+        self.clear_new_patient_form();
+        self.close_service_form();
+    }
+
+    pub fn close_service_form(&mut self) {
+        self.show_svc_form = false;
+        self.svc_edit_id = None;
+    }
+
+    pub fn toggle_new_patient(&mut self) {
+        if self.show_new {
+            self.close_forms();
+        } else {
+            self.clear_new_patient_form();
+            self.show_new = true;
+        }
     }
 
     /// Sign the note and route the patient. Every appended row gets its FHIR
@@ -1192,6 +1230,15 @@ impl State {
             })
     }
 
+    /// Open the inline result form for one lab line. The Lab row and the
+    /// patient rail both call this, so the form opens the same way from either.
+    pub fn focus_lab_result(&mut self, line: &Line) {
+        self.lab_result_line = Some(line.id.clone());
+        self.lab_result_value.clear();
+        self.lab_result_unit = unit_hint(&line.name);
+        self.lab_result_flag.clear();
+    }
+
     /// Mark the sample as taken and open the inline result form on that row.
     pub fn start_sample(&mut self, line: &Line) -> Result<()> {
         let request_id = self
@@ -1201,10 +1248,7 @@ impl State {
         if let Some(request_id) = request_id {
             db::fhir::start_sample(self.store.conn(), &request_id)?;
         }
-        self.lab_result_line = Some(line.id.clone());
-        self.lab_result_value.clear();
-        self.lab_result_unit = unit_hint(&line.name);
-        self.lab_result_flag.clear();
+        self.focus_lab_result(line);
         self.refresh()?;
         self.notice = Some(format!("Sample taken · enter the {} result", line.name));
         Ok(())
@@ -1626,19 +1670,25 @@ impl State {
                 .map(|(visit_id, _, _)| visit_id.clone()),
             _ => None,
         };
-        let target = derived
-            .or_else(|| {
-                self.board
-                    .iter()
-                    .find(|encounter| encounter.status == station)
-                    .map(|encounter| encounter.visit_id.clone())
-            })
-            .or_else(|| {
-                self.board
-                    .iter()
-                    .find(|encounter| encounter.status != "completed")
-                    .map(|encounter| encounter.visit_id.clone())
-            });
+        // A derived station serves derived work only. Falling through to any
+        // open patient used to pin somebody with no test to take, no drug to
+        // give and nothing to pay, which looked like a broken screen.
+        let target = if matches!(
+            self.station,
+            Station::Lab | Station::Pharmacy | Station::Counter
+        ) {
+            derived
+        } else {
+            self.board
+                .iter()
+                .find(|encounter| encounter.status == station)
+                .or_else(|| {
+                    self.board
+                        .iter()
+                        .find(|encounter| encounter.status != "completed")
+                })
+                .map(|encounter| encounter.visit_id.clone())
+        };
         if let Some(id) = target {
             self.pin(&id)?;
         } else {
@@ -1670,7 +1720,14 @@ impl State {
             self.handover_block = true;
             return Ok(());
         }
-        let ids: Vec<String> = visible.iter().map(|line| line.id.clone()).collect();
+        // The counter closes only its own lines. Delivering a test or a drug
+        // here would complete the visit before Lab or Pharmacy did the work,
+        // which quietly erased their queues.
+        let ids: Vec<String> = visible
+            .iter()
+            .filter(|line| !matches!(line.kind.as_str(), "lab" | "drug"))
+            .map(|line| line.id.clone())
+            .collect();
         for id in ids {
             db::mark_delivered(self.store.conn(), &id, &self.staff)?;
         }
@@ -1682,10 +1739,22 @@ impl State {
                 db::fhir::set_status(self.store.conn(), &id, "completed")?;
             }
         }
+        let open = self
+            .lines
+            .iter()
+            .filter(|line| line.delivered_at.is_none())
+            .count();
+        let notice = if all_done {
+            "Visit done · next patient".to_owned()
+        } else if open == 0 {
+            "Counter done".to_owned()
+        } else {
+            format!("Counter done · {open} item(s) still at Lab or Pharmacy")
+        };
         self.pinned_visit = None;
         self.handover_block = false;
         self.refresh()?;
-        self.notice = Some("Done · next patient".to_owned());
+        self.notice = Some(notice);
         Ok(())
     }
 
@@ -1884,7 +1953,7 @@ mod tests {
             .expect("present");
         // Signing no longer forces the encounter to Pharmacy; both queues
         // derive from the unfinished lines instead.
-        assert_eq!(encounter.status, "waiting", "unchanged by signing");
+        assert_eq!(encounter.status, "doctor", "unchanged by signing");
         assert_eq!(state.lab_queue().len(), 1, "the test waits in Lab");
         assert_eq!(
             state.pharmacy_queue().len(),
@@ -1960,7 +2029,10 @@ mod tests {
         let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
             .expect("query")
             .expect("present");
-        assert_eq!(encounter.status, "waiting", "signing moves nobody");
+        assert_eq!(
+            encounter.status, "waiting",
+            "check-in alone leaves them waiting; signing moves nobody"
+        );
         assert_eq!(state.lab_queue().len(), 1);
         assert_eq!(state.pharmacy_queue().len(), 1);
 
@@ -2028,6 +2100,290 @@ mod tests {
             .expect("legacy status");
         assert_eq!(legacy, "done");
         assert!(state.board.iter().all(|e| e.visit_id != visit_id));
+    }
+
+    /// The whole clinic in one test: check in at the desk, send to the doctor,
+    /// sign a note with a test and a drug, pay at the counter, then let Lab and
+    /// Pharmacy finish their own work. Every role handoff uses only the public
+    /// `State` calls the screens make, so a broken flow fails here.
+    #[test]
+    fn full_clinic_flow_from_walk_in_to_completed_visit() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+
+        fn find_line(state: &State, visit_id: &str, kind: &str) -> crate::db::Line {
+            db::lines(state.store.conn(), visit_id)
+                .expect("lines")
+                .into_iter()
+                .find(|line| line.kind == kind)
+                .unwrap_or_else(|| panic!("no {kind} line"))
+        }
+
+        // Front desk: the three-step wizard, choosing "See a doctor".
+        state.show_new = true;
+        state.new_name = "Anna N.".to_owned();
+        state.new_phone = "0700000001".to_owned();
+        state.wizard_next().expect("step two");
+        state.wizard_next().expect("step three");
+        state.wizard_commit("doctor").expect("check in");
+        assert_eq!(state.board.len(), 1);
+        let visit_id = state.pinned_visit.clone().expect("pinned");
+        assert_eq!(state.board[0].status, "waiting");
+
+        // Sending must move the live board, not just the legacy visit. Front
+        // has no Doctor station, so the hat must stay on a reachable station.
+        state.send_to_doctor(&visit_id).expect("send");
+        let board = state
+            .board
+            .iter()
+            .find(|encounter| encounter.visit_id == visit_id)
+            .expect("still on board");
+        assert_eq!(board.status, "doctor", "send must move the live board");
+        assert_eq!(state.station, Station::Lobby);
+        assert!(state.stations().contains(&state.station));
+
+        // Clinician: sign a note with one test and one medicine.
+        state.staff = "Dr A".to_owned();
+        state.set_modules_for_role();
+        assert_eq!(state.station, Station::Doctor);
+        state.complaint = "Fever and cough".to_owned();
+        state.add_order("svc-malaria").expect("test");
+        state.add_order("svc-artemether").expect("drug");
+        state.sign_consult().expect("sign");
+        assert_eq!(state.lab_queue().len(), 1);
+        assert_eq!(state.pharmacy_queue().len(), 1);
+
+        // Counter: both collect-before items are paid in one taking.
+        state.staff = "Mary".to_owned();
+        state.set_modules_for_role();
+        state.open_station(Station::Counter);
+        state.serve_next().expect("serve at counter");
+        assert_eq!(state.pinned_visit.as_deref(), Some(visit_id.as_str()));
+        state.select_all_to_pay();
+        state.tender = "10000".to_owned();
+        state.take_payment().expect("payment");
+        assert!(state.lines.iter().all(|line| !line.needs_payment()));
+
+        // Counter's Done closes the counter's own line only. Lab and Pharmacy
+        // still have work to do, so it must not deliver theirs.
+        state.done().expect("counter done");
+        assert!(
+            find_line(&state, &visit_id, "consultation")
+                .delivered_at
+                .is_some()
+        );
+        assert!(
+            find_line(&state, &visit_id, "lab").delivered_at.is_none(),
+            "counter must not deliver the lab's work"
+        );
+        assert!(
+            find_line(&state, &visit_id, "drug").delivered_at.is_none(),
+            "counter must not deliver pharmacy's work"
+        );
+
+        // Lab: take the sample and file the result.
+        state.staff = "Lab".to_owned();
+        state.set_modules_for_role();
+        assert_eq!(state.station, Station::Lab);
+        state.serve_next().expect("serve in lab");
+        assert_eq!(state.pinned_visit.as_deref(), Some(visit_id.as_str()));
+        let lab = find_line(&state, &visit_id, "lab");
+        state.start_sample(&lab).expect("sample");
+        state.lab_result_value = "Negative".to_owned();
+        state.save_lab_result(&lab).expect("result");
+        assert!(find_line(&state, &visit_id, "lab").delivered_at.is_some());
+        assert!(find_line(&state, &visit_id, "drug").delivered_at.is_none());
+        let still = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_ne!(still.status, "completed", "pharmacy item is still out");
+
+        // Pharmacy: give the medicine, which closes the last open line.
+        state.staff = "Pharmacy".to_owned();
+        state.set_modules_for_role();
+        assert_eq!(state.station, Station::Pharmacy);
+        state.serve_next().expect("serve in pharmacy");
+        let drug = find_line(&state, &visit_id, "drug");
+        state.give_medicine(&drug).expect("give");
+
+        let finished = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(finished.status, "completed", "every line delivered");
+        assert!(
+            state
+                .board
+                .iter()
+                .all(|encounter| encounter.visit_id != visit_id)
+        );
+        let legacy: String = state
+            .store
+            .conn()
+            .query_row(
+                "SELECT status FROM visits WHERE id = ?1",
+                params![visit_id],
+                |row| row.get(0),
+            )
+            .expect("legacy status");
+        assert_eq!(legacy, "done");
+        let closed_at: Option<i64> = state
+            .store
+            .conn()
+            .query_row(
+                "SELECT closed_at FROM visits WHERE id = ?1",
+                params![visit_id],
+                |row| row.get(0),
+            )
+            .expect("close time");
+        assert!(
+            closed_at.is_some(),
+            "a completed visit carries a close time"
+        );
+    }
+
+    #[test]
+    fn closing_a_form_drops_its_draft() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        state.show_new = true;
+        state.wizard_step = 2;
+        state.new_name = "Half entered".to_owned();
+        state.close_forms();
+        assert!(!state.show_new);
+        assert_eq!(state.wizard_step, 0);
+        assert!(state.new_name.is_empty());
+        state.toggle_new_patient();
+        assert!(state.show_new);
+        assert_eq!(state.wizard_step, 0, "reopening starts at the first step");
+    }
+
+    #[test]
+    fn putting_on_the_doctor_hat_restores_a_held_note() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.complaint = "Fever for three days".to_owned();
+        state.add_order("svc-malaria").expect("lab");
+        state.hold_for_result().expect("hold");
+        file_lab_result(&mut state, &visit_id, "Negative", "");
+
+        state.staff = "Dr A".to_owned();
+        state.set_modules_for_role();
+        assert_eq!(state.station, Station::Doctor);
+        assert_eq!(state.complaint, "Fever for three days");
+        assert!(state.draft_id.is_some(), "the held note is back on screen");
+    }
+
+    #[test]
+    fn switching_hats_lands_on_the_hats_own_station() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        for (staff, station) in [
+            ("Dr A", Station::Doctor),
+            ("Lab", Station::Lab),
+            ("Pharmacy", Station::Pharmacy),
+            ("Mary", Station::Lobby),
+            ("Owner", Station::Lobby),
+        ] {
+            state.staff = staff.to_owned();
+            state.set_modules_for_role();
+            assert_eq!(
+                state.station, station,
+                "{staff} landed on the wrong station"
+            );
+            assert!(state.stations().contains(&state.station));
+        }
+    }
+
+    #[test]
+    fn counter_done_blocks_on_unpaid_items_until_they_are_taken() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.add_order("svc-artemether").expect("drug");
+        state.sign_consult().expect("sign");
+        state.open_station(Station::Counter);
+
+        state.done().expect("first done");
+        assert!(state.handover_block, "unpaid items must stop the handover");
+        let drug = db::lines(state.store.conn(), &visit_id)
+            .expect("lines")
+            .into_iter()
+            .find(|line| line.kind == "drug")
+            .expect("drug line");
+        assert!(drug.delivered_at.is_none());
+
+        state.select_all_to_pay();
+        state.tender = state.amount_due().to_string();
+        state.take_payment().expect("payment");
+        assert!(!state.handover_block);
+        state.done().expect("second done");
+        let visit = db::visit_by_id(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_ne!(visit.status, "done", "pharmacy still has work");
+    }
+
+    #[test]
+    fn reopening_the_same_visit_keeps_the_note_but_a_new_patient_clears_it() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.complaint = "Still typing this note".to_owned();
+        state.pin(&visit_id).expect("reopen the same visit");
+        assert_eq!(state.complaint, "Still typing this note");
+
+        let other = create_test_patient(&mut state);
+        state.check_in(&other, "doctor").expect("new patient");
+        assert!(
+            state.complaint.is_empty(),
+            "a new visit starts a fresh note"
+        );
+    }
+
+    #[test]
+    fn open_work_from_an_old_visit_stays_in_the_queue() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.add_order("svc-malaria").expect("lab");
+        state.sign_consult().expect("sign");
+        let thirty_days_ago = crate::db::now() - 30 * 86_400;
+        state
+            .store
+            .conn()
+            .execute(
+                "UPDATE visits SET opened_at = ?2 WHERE id = ?1",
+                params![visit_id, thirty_days_ago],
+            )
+            .expect("backdate visit");
+        state.refresh().expect("refresh");
+        assert_eq!(state.lab_queue().len(), 1, "old open work must not vanish");
+    }
+
+    #[test]
+    fn serve_next_never_pins_a_patient_with_no_work_at_the_station() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        let patient = create_test_patient(&mut state);
+        // A doctor visit with only a free consultation: no test, no drug,
+        // nothing to pay.
+        state.check_in(&patient, "doctor").expect("check in");
+
+        for station in [Station::Lab, Station::Pharmacy, Station::Counter] {
+            state.open_station(station);
+            state.pinned_visit = None;
+            state.serve_next().expect("serve");
+            assert!(
+                state.pinned_visit.is_none(),
+                "{} served a patient with no work",
+                station.label()
+            );
+            assert!(
+                state
+                    .notice
+                    .as_deref()
+                    .is_some_and(|notice| notice.contains("Nobody waiting")),
+                "{} gave no reason",
+                station.label()
+            );
+        }
     }
 
     /// A checked-in patient sitting in front of the doctor.

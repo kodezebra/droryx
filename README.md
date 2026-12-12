@@ -55,4 +55,4 @@ PIN sign-in (for now pick your name in the bottom bar), insurance claims, beds a
 
 ## Keyboard (optional)
 
-`F1`–`F4` switch sections · `Ctrl+P` jump to anything by name · `Ctrl+L` lock the screen · `Ctrl+T` light/dark · `Ctrl+Enter` the main button. Everything also works with a mouse or touch.
+`F1`–`F9` switch stations (the hint on each rail icon is the key that works) · `Ctrl+P` or `Ctrl+K` opens the command palette · `Ctrl+T` light/dark · `Escape` closes the open card or form (vitals in the triage card are saved on the way out) · `Enter` saves the triage card. Everything also works with a mouse or touch.

@@ -211,9 +211,12 @@ pub fn set_status(conn: &Connection, visit_id: &str, station: &str) -> Result<()
             "UPDATE encounters SET status = ?2, updated_at = ?3 WHERE id = ?1",
             params![encounter.id, station, now()],
         )?;
+        let closed = station == "completed";
         conn.execute(
-            "UPDATE visits SET status = ?2 WHERE id = ?1",
-            params![visit_id, legacy],
+            "UPDATE visits SET status = ?2,
+                    closed_at = CASE WHEN ?3 THEN ?4 ELSE closed_at END
+              WHERE id = ?1",
+            params![visit_id, legacy, closed, if closed { now() } else { 0 }],
         )?;
         Ok(())
     })();

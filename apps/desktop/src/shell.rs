@@ -13,37 +13,39 @@ pub struct ClinicShell {
     state: State,
     modules: Vec<Box<dyn Module>>,
     palette: Palette,
-    commands: Vec<Command<State>>,
     settings_path: PathBuf,
 }
 
 impl ClinicShell {
     pub fn new(state: State, settings_path: PathBuf) -> Self {
-        let commands = vec![
-            Command::new("Lobby", |s: &mut State| s.open_station(Station::Lobby)).hint("F1"),
-            Command::new("Triage", |s: &mut State| s.open_station(Station::Triage)).hint("F2"),
-            Command::new("Doctor", |s: &mut State| s.open_station(Station::Doctor)).hint("F3"),
-            Command::new("Lab", |s: &mut State| s.open_station(Station::Lab)).hint("F4"),
-            Command::new("Pharmacy", |s: &mut State| {
-                s.open_station(Station::Pharmacy)
-            })
-            .hint("F5"),
-            Command::new("Counter", |s: &mut State| s.open_station(Station::Counter)).hint("F6"),
-            Command::new("Today", |s: &mut State| s.open_station(Station::Today)).hint("F7"),
-            Command::new("Chart", |s: &mut State| s.open_station(Station::Chart)).hint("F8"),
-            Command::new("Services", |s: &mut State| {
-                s.open_station(Station::Services)
-            })
-            .hint("F9"),
-            Command::new("Next patient", |s: &mut State| s.next_patient()),
-        ];
         Self {
             state,
             modules: modules::all(),
             palette: Palette::default(),
-            commands,
             settings_path,
         }
+    }
+
+    /// Commands follow the current hat. A role-scoped rail must not offer a
+    /// palette command that silently does nothing, and the hint must be the
+    /// key that actually opens the station.
+    fn commands(&self) -> Vec<Command<State>> {
+        let mut commands: Vec<Command<State>> = self
+            .state
+            .stations()
+            .into_iter()
+            .enumerate()
+            .map(|(index, station)| {
+                Command::new(station.label(), move |s: &mut State| {
+                    s.open_station(station)
+                })
+                .hint(station_hotkey(index).unwrap_or(""))
+            })
+            .collect();
+        commands.push(Command::new("Next patient", |s: &mut State| {
+            s.next_patient()
+        }));
+        commands
     }
 
     pub fn window() -> Window {
@@ -62,7 +64,8 @@ impl ClinicShell {
         }
         self.keys(ui);
         self.frame(ui);
-        self.palette.show(ui.ctx(), &self.commands, &mut self.state);
+        let commands = self.commands();
+        self.palette.show(ui.ctx(), &commands, &mut self.state);
         self.state.notice = None;
     }
 
@@ -70,9 +73,17 @@ impl ClinicShell {
         let stations = self.state.stations();
         let mut open = None;
         let mut close_drawer = false;
+        let mut close_form = false;
+        let palette_open = self.palette.is_open();
         ui.input(|i| {
-            if i.key_pressed(egui::Key::Escape) && self.state.selected_encounter.is_some() {
-                close_drawer = true;
+            // The palette owns Escape while it is open; closing the drawer or
+            // a form underneath it would lose the command the user typed.
+            if i.key_pressed(egui::Key::Escape) && !palette_open {
+                if self.state.selected_encounter.is_some() {
+                    close_drawer = true;
+                } else if self.state.show_new || self.state.show_svc_form {
+                    close_form = true;
+                }
             }
             for (index, station) in stations.iter().enumerate() {
                 if let Some(key) = station_key(index) {
@@ -99,6 +110,9 @@ impl ClinicShell {
                 self.state.notice = Some(e.to_string());
             }
         }
+        if close_form {
+            self.state.close_forms();
+        }
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
@@ -114,7 +128,8 @@ impl ClinicShell {
         let stations = self.state.stations();
         let items: Vec<RailItem> = stations
             .iter()
-            .map(|station| RailItem {
+            .enumerate()
+            .map(|(index, station)| RailItem {
                 icon: self
                     .modules
                     .iter()
@@ -122,7 +137,7 @@ impl ClinicShell {
                     .map(|module| module.icon())
                     .unwrap_or_else(|| modules::icon_for(station.module())),
                 label: station.label(),
-                hotkey: station.hotkey(),
+                hotkey: station_hotkey(index).unwrap_or(""),
             })
             .collect();
         let selected = stations
@@ -273,30 +288,80 @@ impl ClinicShell {
                 }
             }
         } else if active == ModuleId::Lab {
-            if components::primary_button(ui, "Open Lab").clicked() {
-                // The workspace below is already the Lab screen; this heads
-                // staff to the derived Lab queue via Serve next there.
-                self.state.notice = Some("Use Serve next in Lab".to_owned());
+            // The rail acts on the pinned patient, not on a queue card. Its
+            // button must do the work, not send the user to another button.
+            let lab = self
+                .state
+                .visible_lines()
+                .into_iter()
+                .find(|line| line.delivered_at.is_none());
+            match lab {
+                Some(lab) => {
+                    let awaiting_sample = self
+                        .state
+                        .line_request(&lab)
+                        .is_some_and(|request| request.status == "ordered");
+                    let label = if awaiting_sample {
+                        "Take sample"
+                    } else {
+                        "Enter result"
+                    };
+                    if components::primary_button(ui, label).clicked() {
+                        let result = if awaiting_sample {
+                            self.state.start_sample(&lab)
+                        } else {
+                            self.state.focus_lab_result(&lab);
+                            Ok(())
+                        };
+                        if let Err(e) = result {
+                            self.state.notice = Some(e.to_string());
+                        }
+                    }
+                }
+                None => components::caption(ui, "No test waiting for this patient"),
             }
         } else if active == ModuleId::Pharmacy {
-            let pay_first = self
+            let drug = self
+                .state
+                .visible_lines()
+                .into_iter()
+                .find(|line| line.delivered_at.is_none());
+            match drug {
+                Some(drug) => {
+                    if drug.collect_before && drug.needs_payment() {
+                        components::caption(ui, "Pay at counter first");
+                    }
+                    if components::primary_button(ui, "Give medicine").clicked() {
+                        if let Err(e) = self.state.give_medicine(&drug) {
+                            self.state.notice = Some(e.to_string());
+                        }
+                    }
+                }
+                None => components::caption(ui, "No medicine waiting for this patient"),
+            }
+        } else if active == ModuleId::Counter {
+            // Read the due amount without touching the Counter's own selection:
+            // this rail is drawn every frame and must not overwrite a cashier
+            // who is picking individual lines.
+            let due: i64 = self
                 .state
                 .lines
                 .iter()
-                .any(|line| line.kind == "drug" && line.collect_before && line.needs_payment());
-            if pay_first {
-                components::caption(ui, "Pay at counter first");
-            }
-            if components::primary_button(ui, "Give medicine in Pharmacy").clicked() {
-                self.state.notice =
-                    Some("Type the quantity on the row, then Give medicine".to_owned());
-            }
-        } else if active == ModuleId::Counter {
-            if components::primary_button(ui, "Take payment").clicked() {
-                self.state.select_all_to_pay();
-                if let Err(e) = self.state.take_payment() {
-                    self.state.notice = Some(e.to_string());
+                .filter(|line| line.needs_payment())
+                .map(|line| line.remaining_minor())
+                .sum();
+            if due > 0 {
+                if components::primary_button(ui, "Take payment").clicked() {
+                    self.state.select_all_to_pay();
+                    if self.state.tender.trim().is_empty() {
+                        self.state.tender = due.to_string();
+                    }
+                    if let Err(e) = self.state.take_payment() {
+                        self.state.notice = Some(e.to_string());
+                    }
                 }
+            } else {
+                components::caption(ui, "Nothing to pay for this patient");
             }
         } else if active == ModuleId::Queue {
             let status = visit
@@ -492,7 +557,7 @@ impl ClinicShell {
 pub(crate) fn underline_tabs(
     ui: &mut egui::Ui,
     id: egui::Id,
-    tabs: &[(String, Icon, &'static str)],
+    tabs: &[(String, Icon)],
     selected: usize,
 ) -> Option<usize> {
     const HEIGHT: f32 = 44.0;
@@ -526,7 +591,7 @@ pub(crate) fn underline_tabs(
 
     let mut clicked = None;
     let mut selected_rect = None;
-    for (index, (label, icon, hotkey)) in tabs.iter().enumerate() {
+    for (index, (label, icon)) in tabs.iter().enumerate() {
         let is_selected = index == selected;
         let font = if is_selected {
             egui::FontId::new(TAB_FONT, kit_theme::semibold())
@@ -546,9 +611,7 @@ pub(crate) fn underline_tabs(
         let tab_width = ICON_SIZE + ICON_GAP + text_width + PAD_X * 2.0;
         let (rect, response) =
             row.allocate_exact_size(egui::vec2(tab_width, HEIGHT), egui::Sense::click());
-        let response = response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("{} ({})", label, hotkey));
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if is_selected {
             selected_rect = Some(rect);
         }
@@ -623,9 +686,9 @@ pub(crate) fn underline_tabs(
     clicked
 }
 
-/// Rail position to function key. Declared once here and used by both the
-/// rail tooltips (via `Station::hotkey`) and the key router, so the label can
-/// never promise a key that does nothing.
+/// Rail position to function key. This is the only key mapping: the rail
+/// tooltip, the palette hint and the key router all derive from it, so a hat
+/// with fewer stations cannot advertise a key that opens something else.
 fn station_key(index: usize) -> Option<egui::Key> {
     match index {
         0 => Some(egui::Key::F1),
@@ -641,9 +704,28 @@ fn station_key(index: usize) -> Option<egui::Key> {
     }
 }
 
+fn hotkey_label(key: egui::Key) -> &'static str {
+    match key {
+        egui::Key::F1 => "F1",
+        egui::Key::F2 => "F2",
+        egui::Key::F3 => "F3",
+        egui::Key::F4 => "F4",
+        egui::Key::F5 => "F5",
+        egui::Key::F6 => "F6",
+        egui::Key::F7 => "F7",
+        egui::Key::F8 => "F8",
+        egui::Key::F9 => "F9",
+        _ => "",
+    }
+}
+
+fn station_hotkey(index: usize) -> Option<&'static str> {
+    station_key(index).map(hotkey_label)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::station_key;
+    use super::{station_hotkey, station_key};
     use crate::state::{Role, Station};
 
     #[test]
@@ -659,6 +741,12 @@ mod tests {
                 assert!(
                     station_key(index).is_some(),
                     "{} has no key",
+                    station.label()
+                );
+                assert_eq!(
+                    station_hotkey(index).unwrap(),
+                    format!("F{}", index + 1),
+                    "{} advertises a key that does not open it",
                     station.label()
                 );
             }

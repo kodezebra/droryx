@@ -77,7 +77,7 @@ impl Module for Services {
                         }
                     }
                     if ui.button("Cancel").clicked() {
-                        state.show_svc_form = false;
+                        state.close_service_form();
                     }
                 });
             });

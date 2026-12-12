@@ -37,7 +37,7 @@ impl Module for Queue {
                 .add_sized([150.0, 44.0], egui::Button::new("+ New patient"))
                 .clicked()
             {
-                state.show_new = !state.show_new;
+                state.toggle_new_patient();
             }
         });
 
@@ -164,72 +164,112 @@ impl Module for Queue {
 
         let board = state.board.clone();
         let total = board.len();
-        // Lab and Pharmacy work is derived from unfinished lines, so a
-        // patient can appear in both columns at once; the other columns
-        // still follow the encounter stage.
-        // (Lab/Pharmacy columns below still key off encounter stage;
-        // the derived queues drive Serve next on those screens.)
-        let groups: [(&str, &[&str]); 4] = [
-            ("Waiting", &["waiting", "triage"]),
-            ("In care", &["doctor"]),
-            ("Lab", &["lab"]),
-            ("Pharmacy", &["pharmacy"]),
+        // Lab and Pharmacy columns follow the derived queues, not the single
+        // encounter status. A signed patient with both a test and a drug shows
+        // in both columns; a patient with no work left shows in neither.
+        let waiting: Vec<BoardCard> = board
+            .iter()
+            .filter(|encounter| matches!(encounter.status.as_str(), "waiting" | "triage"))
+            .map(|encounter| {
+                BoardCard::new(
+                    encounter,
+                    "Waiting",
+                    minutes_waiting(encounter.arrived_at) > 15,
+                )
+            })
+            .collect();
+        let in_care: Vec<BoardCard> = board
+            .iter()
+            .filter(|encounter| encounter.status == "doctor")
+            .map(|encounter| BoardCard::new(encounter, "In care", false))
+            .collect();
+        let at = |visit_id: &str| {
+            board
+                .iter()
+                .find(|encounter| encounter.visit_id == visit_id)
+        };
+        let lab: Vec<BoardCard> = state
+            .lab_queue()
+            .iter()
+            .filter_map(|(visit_id, _, _)| at(visit_id))
+            .map(|encounter| BoardCard::new(encounter, "At lab", false))
+            .collect();
+        let pharmacy: Vec<BoardCard> = state
+            .pharmacy_queue()
+            .iter()
+            .filter_map(|(visit_id, _, _)| at(visit_id))
+            .map(|encounter| BoardCard::new(encounter, "At pharmacy", false))
+            .collect();
+        let groups: [(&str, Vec<BoardCard>); 4] = [
+            ("Waiting", waiting),
+            ("In care", in_care),
+            ("Lab", lab),
+            ("Pharmacy", pharmacy),
         ];
         if ui.available_width() >= 960.0 {
             ui.columns(4, |columns| {
                 for (index, column) in columns.iter_mut().enumerate() {
-                    let (label, stations) = groups[index];
-                    column_ui(column, state, &board, label, stations, total);
+                    let (label, cards) = &groups[index];
+                    column_ui(column, state, label, cards, total);
                 }
             });
         } else {
-            for (label, stations) in groups {
-                column_ui(ui, state, &board, label, stations, total);
+            for (label, cards) in &groups {
+                column_ui(ui, state, label, cards, total);
                 ui.add_space(8.0);
             }
         }
     }
 }
 
-fn column_ui(
-    ui: &mut egui::Ui,
-    state: &mut State,
-    board: &[Encounter],
-    label: &str,
-    stations: &[&str],
-    total: usize,
-) {
-    let group: Vec<&Encounter> = board
-        .iter()
-        .filter(|encounter| stations.contains(&encounter.status.as_str()))
-        .collect();
+#[derive(Clone)]
+struct BoardCard {
+    queue_no: i64,
+    patient: String,
+    wait: String,
+    overdue: bool,
+    priority: String,
+    encounter_id: String,
+}
+
+impl BoardCard {
+    fn new(encounter: &Encounter, stage: &str, overdue: bool) -> Self {
+        Self {
+            queue_no: encounter.queue_no,
+            patient: encounter.patient_name.clone(),
+            wait: format!("{stage} {}m", minutes_waiting(encounter.arrived_at)),
+            overdue,
+            priority: encounter.priority.clone(),
+            encounter_id: encounter.id.clone(),
+        }
+    }
+}
+
+fn column_ui(ui: &mut egui::Ui, state: &mut State, label: &str, cards: &[BoardCard], total: usize) {
     ui.vertical(|ui| {
         ui.label(components::semibold(format!(
             "{label} {} of {total}",
-            group.len()
+            cards.len()
         )));
-        if group.is_empty() {
+        if cards.is_empty() {
             components::empty_state(ui, "None", "No patient at this station.");
             return;
         }
         components::card(ui, |ui| {
-            for encounter in group {
-                let wait = wait_word(encounter);
-                let overdue = matches!(encounter.status.as_str(), "waiting" | "triage")
-                    && minutes_waiting(encounter.arrived_at) > 15;
+            for card in cards {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(components::numeric(format!("#{}", encounter.queue_no)));
-                        ui.label(components::semibold(encounter.patient_name.clone()));
+                        ui.label(components::numeric(format!("#{}", card.queue_no)));
+                        ui.label(components::semibold(card.patient.clone()));
                     });
                     ui.horizontal(|ui| {
-                        if overdue {
-                            status_badge(ui, &wait);
+                        if card.overdue {
+                            status_badge(ui, &card.wait);
                         } else {
-                            components::caption(ui, &wait);
+                            components::caption(ui, &card.wait);
                         }
-                        if encounter.priority != "routine" {
-                            status_badge(ui, &encounter.priority);
+                        if card.priority != "routine" {
+                            status_badge(ui, &card.priority);
                         }
                     });
                     if ui
@@ -239,7 +279,7 @@ fn column_ui(
                         )
                         .clicked()
                     {
-                        if let Err(e) = state.open_drawer(&encounter.id) {
+                        if let Err(e) = state.open_drawer(&card.encounter_id) {
                             state.notice = Some(e.to_string());
                         }
                     }
@@ -256,15 +296,4 @@ fn minutes_waiting(arrived_at: i64) -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(arrived_at);
     ((now - arrived_at).max(0) / 60).max(1)
-}
-
-fn wait_word(encounter: &Encounter) -> String {
-    let stage = match encounter.status.as_str() {
-        "waiting" | "triage" => "Waiting",
-        "doctor" => "In care",
-        "lab" => "At lab",
-        "pharmacy" => "At pharmacy",
-        _ => "Here",
-    };
-    format!("{stage} {}m", minutes_waiting(encounter.arrived_at))
 }
