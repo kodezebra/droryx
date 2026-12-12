@@ -378,6 +378,13 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
     ui.add_space(SPACING_SM);
     components::card(ui, |ui| {
         ui.label(components::semibold("Tests & Medicines"));
+        ui.horizontal_wrapped(|ui| {
+            for (label, value) in [("All", None), ("Labs", Some("Labs")), ("Rx", Some("Rx"))] {
+                if chip_toggle(ui, label, state.lab_scope.as_deref() == value) {
+                    state.lab_scope = value.map(str::to_owned);
+                }
+            }
+        });
         let width = ui.available_width();
         components::search_field_sized(
             ui,
@@ -388,15 +395,80 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
         );
         let query = state.order_query.trim().to_lowercase();
         if !query.is_empty() {
+            let scope = state.lab_scope.clone();
+            let lab_hits = if scope.as_deref() == Some("Rx") {
+                Vec::new()
+            } else {
+                state
+                    .terminology
+                    .search_lab_tests(&query)
+                    .unwrap_or_default()
+            };
             let services: Vec<_> = state
                 .services
                 .iter()
-                .filter(|service| service.name.to_lowercase().contains(&query))
+                .filter(|svc| {
+                    (scope.as_deref() != Some("Labs") || svc.kind == "lab")
+                        && (scope.as_deref() != Some("Rx") || svc.kind == "drug")
+                })
+                .filter(|svc| svc.name.to_lowercase().contains(&query))
+                .filter(|svc| {
+                    !lab_hits
+                        .iter()
+                        .any(|h| h.catalog_ref.as_deref() == Some(svc.id.as_str()))
+                })
                 .take(6)
                 .cloned()
                 .collect();
             ui.horizontal_wrapped(|ui| {
-                for service in services {
+                let mut shown = 0usize;
+                let lab_cap = if scope.as_deref() == Some("Labs") {
+                    6
+                } else {
+                    3
+                };
+                for hit in lab_hits.iter().take(lab_cap) {
+                    let resp = ui.button(format!("+ {} · {}", hit.name, hit.code));
+                    let clicked = resp.clicked();
+                    if !hit.synonyms.is_empty() {
+                        resp.on_hover_text(&hit.synonyms);
+                    }
+                    shown += 1;
+                    if clicked {
+                        let svc_id = hit
+                            .catalog_ref
+                            .clone()
+                            .filter(|id| state.services.iter().any(|svc| &svc.id == id))
+                            .or_else(|| {
+                                state
+                                    .services
+                                    .iter()
+                                    .find(|svc| {
+                                        svc.kind == "lab"
+                                            && (svc.name.eq_ignore_ascii_case(&hit.name)
+                                                || hit
+                                                    .name
+                                                    .to_lowercase()
+                                                    .contains(&svc.name.to_lowercase()))
+                                    })
+                                    .map(|svc| svc.id.clone())
+                            });
+                        match svc_id {
+                            Some(id) => {
+                                if let Err(e) = state.add_order(&id) {
+                                    state.notice = Some(e.to_string());
+                                }
+                            }
+                            None => {
+                                state.notice = Some(format!(
+                                    "No local service mapped for {} · add it in Services",
+                                    hit.name
+                                ))
+                            }
+                        }
+                    }
+                }
+                for service in services.iter().take(6usize.saturating_sub(shown)) {
                     // No price on the doctor's screen — ever.
                     if ui.button(format!("+ {}", service.name)).clicked() {
                         if let Err(e) = state.add_order(&service.id) {
@@ -406,7 +478,6 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 }
             });
         }
-
         if state.order_drafts.is_empty() {
             components::empty_state(ui, "No orders", "Search above to add tests or medicine.");
         } else {

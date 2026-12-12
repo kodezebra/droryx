@@ -32,6 +32,8 @@ pub struct LabTestHit {
     pub unit: Option<String>,
     pub ref_range: Option<String>,
     pub quick_picks: Option<String>,
+    pub synonyms: String,
+    pub catalog_ref: Option<String>,
 }
 
 /// Read-only terminology store with a boot-time top-50 in-memory cache,
@@ -157,6 +159,40 @@ impl TerminologyStore {
         Ok(bundles)
     }
 
+    /// Search lab tests by name/synonym (FTS5 prefix). Empty query: top by usage_rank.
+    pub fn search_lab_tests(&self, query: &str) -> Result<Vec<LabTestHit>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            let mut stmt = self.hot_conn.prepare(
+                "SELECT code, name, synonyms, unit, ref_range, quick_picks, catalog_ref FROM lab_tests_hot ORDER BY usage_rank ASC LIMIT 25")?;
+            return Ok(stmt
+                .query_map([], map_lab_hit)?
+                .collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        let fts = build_fts_prefix_query(trimmed);
+        let mut hits = query_lab_fts(
+            &self.hot_conn,
+            "lab_tests_hot",
+            "lab_tests_hot_fts",
+            &fts,
+            25,
+        )?;
+        if hits.len() < 5 {
+            if let Some(cold) = &self.cold_conn {
+                if let Ok(extra) =
+                    query_lab_fts(cold, "lab_tests_cold", "lab_tests_cold_fts", &fts, 20)
+                {
+                    for item in extra {
+                        if !hits.iter().any(|h| h.code == item.code) {
+                            hits.push(item);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(hits)
+    }
+
     /// Look up a lab test template by LOINC code or FTS5 name/synonym match.
     pub fn find_lab_template(&self, name_or_code: &str) -> Option<LabTestHit> {
         let trimmed = name_or_code.trim();
@@ -164,44 +200,15 @@ impl TerminologyStore {
             return None;
         }
         if let Ok(hit) = self.hot_conn.query_row(
-            "SELECT code, name, unit, ref_range, quick_picks FROM lab_tests_hot WHERE code = ?1 LIMIT 1",
-            params![trimmed],
-            |row| {
-                Ok(LabTestHit {
-                    code: row.get(0)?,
-                    name: row.get(1)?,
-                    unit: row.get(2)?,
-                    ref_range: row.get(3)?,
-                    quick_picks: row.get(4)?,
-                })
-            },
-        ) {
-            return Some(hit);
-        }
-        let fts_query = build_fts_prefix_query(trimmed);
-        if fts_query.is_empty() {
+            "SELECT code, name, synonyms, unit, ref_range, quick_picks, catalog_ref FROM lab_tests_hot WHERE code = ?1 LIMIT 1",
+            params![trimmed], map_lab_hit) { return Some(hit); }
+        let fts = build_fts_prefix_query(trimmed);
+        if fts.is_empty() {
             return None;
         }
-        self.hot_conn
-            .query_row(
-                "SELECT t.code, t.name, t.unit, t.ref_range, t.quick_picks
-                   FROM lab_tests_hot_fts f
-                   JOIN lab_tests_hot t ON t.rowid = f.rowid
-                  WHERE lab_tests_hot_fts MATCH ?1
-                  ORDER BY t.usage_rank ASC
-                  LIMIT 1",
-                params![fts_query],
-                |row| {
-                    Ok(LabTestHit {
-                        code: row.get(0)?,
-                        name: row.get(1)?,
-                        unit: row.get(2)?,
-                        ref_range: row.get(3)?,
-                        quick_picks: row.get(4)?,
-                    })
-                },
-            )
-            .ok()
+        self.hot_conn.query_row(
+            "SELECT t.code, t.name, t.synonyms, t.unit, t.ref_range, t.quick_picks, t.catalog_ref FROM lab_tests_hot_fts f JOIN lab_tests_hot t ON t.rowid = f.rowid WHERE lab_tests_hot_fts MATCH ?1 ORDER BY t.usage_rank ASC LIMIT 1",
+            params![fts], map_lab_hit).ok()
     }
 }
 
@@ -272,6 +279,34 @@ fn map_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<DiagnosisHit> {
         synonyms: row.get(2)?,
         department: row.get(3)?,
     })
+}
+
+fn map_lab_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<LabTestHit> {
+    Ok(LabTestHit {
+        code: row.get(0)?,
+        name: row.get(1)?,
+        synonyms: row.get(2)?,
+        unit: row.get(3)?,
+        ref_range: row.get(4)?,
+        quick_picks: row.get(5)?,
+        catalog_ref: row.get(6)?,
+    })
+}
+
+fn query_lab_fts(
+    conn: &Connection,
+    table: &str,
+    fts_table: &str,
+    fts_query: &str,
+    limit: usize,
+) -> Result<Vec<LabTestHit>> {
+    let sql = format!(
+        "SELECT t.code, t.name, t.synonyms, t.unit, t.ref_range, t.quick_picks, t.catalog_ref FROM {fts_table} f JOIN {table} t ON t.rowid = f.rowid WHERE {fts_table} MATCH ?1 ORDER BY t.usage_rank ASC LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    Ok(stmt
+        .query_map(params![fts_query, limit as i64], map_lab_hit)?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn build_fts_prefix_query(input: &str) -> String {
