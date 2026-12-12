@@ -35,6 +35,9 @@ pub struct Line {
     pub on_account: bool,
     pub paid_minor: i64,
     pub delivered_at: Option<i64>,
+    pub service_id: Option<String>,
+    pub quantity_prescribed: i64,
+    pub quantity_given: i64,
 }
 
 impl Line {
@@ -66,6 +69,12 @@ impl Line {
     pub fn needs_payment(&self) -> bool {
         matches!(self.status(), "To pay" | "Part paid")
     }
+
+    /// Tablets still to give. Zero for non-drugs and for legacy drug lines
+    /// ordered before quantities were snapshotted onto the line.
+    pub fn quantity_left(&self) -> i64 {
+        (self.quantity_prescribed - self.quantity_given).max(0)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +86,37 @@ pub struct Service {
     pub cost_minor: i64,
     pub collect_before: bool,
     pub requires_prescription: bool,
+    /// `None` means stock is not tracked yet; seeded drugs keep working.
+    pub stock_on_hand: Option<i64>,
+    /// ISO `YYYY-MM-DD`, or `None` when no expiry is recorded.
+    pub expiry_date: Option<String>,
+}
+
+impl Service {
+    /// Stock as a word for the Pharmacy screen. `None` for non-drugs and for
+    /// tracked, healthy stock (the number itself is shown beside it).
+    pub fn stock_word(&self, today_iso: &str) -> Option<String> {
+        if self.kind != "drug" {
+            return None;
+        }
+        if let Some(expiry) = &self.expiry_date {
+            if expiry.as_str() < today_iso {
+                return Some("Expired · do not give".to_owned());
+            }
+        }
+        match self.stock_on_hand {
+            None => None,
+            Some(0) => Some("Out of stock".to_owned()),
+            Some(n) if n <= 5 => Some(format!("Low stock · {n} left")),
+            Some(_) => None,
+        }
+    }
+
+    pub fn is_expired(&self, today_iso: &str) -> bool {
+        self.expiry_date
+            .as_deref()
+            .is_some_and(|expiry| expiry < today_iso)
+    }
 }
 
 #[derive(Clone, Debug)]

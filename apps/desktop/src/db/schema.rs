@@ -337,4 +337,55 @@ pub const MIGRATIONS: &[Migration] = &[
                 ON consult_drafts(encounter_id);
         "#,
     },
+    Migration {
+        version: 5,
+        name: "lab_pharmacy_stock",
+        sql: r#"
+            -- Stock-lite and part dispensing. One on-hand count and one expiry
+            -- date per service; `NULL` stock means "not tracked yet" so seeded
+            -- drugs keep working. Dispensing is append-only in `dispenses`.
+            ALTER TABLE services ADD COLUMN stock_on_hand INTEGER;
+            ALTER TABLE services ADD COLUMN expiry_date TEXT;
+            ALTER TABLE visit_lines ADD COLUMN service_id TEXT;
+            ALTER TABLE visit_lines ADD COLUMN quantity_prescribed INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE visit_lines ADD COLUMN quantity_given INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX IF NOT EXISTS idx_lines_service ON visit_lines(service_id);
+            CREATE TABLE IF NOT EXISTS dispenses (
+                id          TEXT PRIMARY KEY,
+                line_id     TEXT NOT NULL REFERENCES visit_lines(id),
+                service_id  TEXT,
+                quantity    INTEGER NOT NULL,
+                given_by    TEXT,
+                given_at    INTEGER NOT NULL,
+                origin      TEXT NOT NULL DEFAULT 'local',
+                lamport     INTEGER NOT NULL DEFAULT 0,
+                deleted_at  TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_dispenses_line ON dispenses(line_id);
+
+            -- Best-effort backfill from the projections the older app wrote.
+            UPDATE visit_lines
+               SET service_id = (SELECT sr.catalog_code FROM service_requests sr
+                                  WHERE sr.line_id = visit_lines.id LIMIT 1)
+             WHERE service_id IS NULL;
+            UPDATE visit_lines
+               SET service_id = (SELECT id FROM services s WHERE s.name = visit_lines.name)
+             WHERE service_id IS NULL;
+            -- COALESCE matters: most lines (labs, consults, anything ordered
+            -- before medication requests existed) have no row to copy from,
+            -- and a NULL here would trip the NOT NULL on the new column.
+            UPDATE visit_lines
+               SET quantity_prescribed = COALESCE((SELECT mr.quantity_prescribed
+                                            FROM medication_requests mr
+                                           WHERE mr.line_id = visit_lines.id LIMIT 1), 0)
+             WHERE quantity_prescribed = 0;
+            UPDATE visit_lines
+               SET quantity_given = quantity_prescribed
+             WHERE delivered_at IS NOT NULL AND quantity_prescribed > 0;
+
+            INSERT OR IGNORE INTO staff (id, name, role) VALUES
+                ('staff-lab', 'Lab', 'lab'),
+                ('staff-pharmacy', 'Pharmacy', 'pharmacy');
+        "#,
+    },
 ];

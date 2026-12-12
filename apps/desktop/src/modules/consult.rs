@@ -24,7 +24,7 @@ impl Module for Consult {
         ModuleId::Consult
     }
     fn icon(&self) -> Icon {
-        Icon::DOCUMENT
+        Icon::named("stethoscope").unwrap_or(Icon::DOCUMENT)
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, state: &mut State) {
@@ -90,9 +90,21 @@ impl Module for Consult {
 fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
     components::section_title(ui, "Past visits & labs");
     let tabs = [
-        ("All".to_owned(), Icon::DASHBOARD, "F1"),
-        ("Labs".to_owned(), Icon::BOXES, "F4"),
-        ("Meds".to_owned(), Icon::DOCUMENT, "F5"),
+        (
+            "All".to_owned(),
+            Icon::named("layout-dashboard").unwrap_or(Icon::DASHBOARD),
+            "F1",
+        ),
+        (
+            "Labs".to_owned(),
+            Icon::named("microscope").unwrap_or(Icon::BOXES),
+            "F4",
+        ),
+        (
+            "Meds".to_owned(),
+            Icon::named("pill").unwrap_or(Icon::PACKAGE),
+            "F5",
+        ),
     ];
     if let Some(next) = underline_tabs(ui, egui::Id::new("chart_reference"), &tabs, state.chart_tab)
     {
@@ -281,7 +293,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
 
     ui.add_space(SPACING_SM);
     components::card(ui, |ui| {
-        ui.label(components::semibold("Orders · lab & pharmacy"));
+        ui.label(components::semibold("Tests & Medicines"));
         let width = ui.available_width();
         components::search_field_sized(
             ui,
@@ -315,9 +327,19 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             components::empty_state(ui, "No orders", "Search above to add tests or medicine.");
         } else {
             ui.add_space(4.0);
-            components::table_header(ui, "Item");
             let mut remove_order = None;
+            let mut last_kind = "";
             for index in 0..state.order_drafts.len() {
+                let group = if state.order_drafts[index].kind == "drug" {
+                    "Medicines"
+                } else {
+                    "Tests"
+                };
+                if group != last_kind {
+                    last_kind = group;
+                    ui.add_space(4.0);
+                    ui.label(components::semibold(group));
+                }
                 let order = &mut state.order_drafts[index];
                 let kind = order.kind.clone();
                 ui.horizontal(|ui| {
@@ -373,7 +395,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 state.notice = Some(e.to_string());
             }
         }
-        if components::primary_action(ui, "Sign & Send to Pharmacy ✓", 44.0).clicked() {
+        if components::primary_action(ui, "Sign ✓", 44.0).clicked() {
             if let Err(e) = state.sign_consult() {
                 state.notice = Some(e.to_string());
             }

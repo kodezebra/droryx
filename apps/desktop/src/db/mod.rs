@@ -182,7 +182,8 @@ pub fn set_visit_status(conn: &Connection, id: &str, status: &str) -> Result<()>
 
 pub fn services(conn: &Connection) -> Result<Vec<Service>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, kind, price_minor, cost_minor, collect_before, requires_prescription
+        "SELECT id, name, kind, price_minor, cost_minor, collect_before, requires_prescription,
+                stock_on_hand, expiry_date
            FROM services WHERE archived = 0 ORDER BY kind, name",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -194,6 +195,8 @@ pub fn services(conn: &Connection) -> Result<Vec<Service>> {
             cost_minor: r.get(4)?,
             collect_before: r.get::<_, i64>(5)? != 0,
             requires_prescription: r.get::<_, i64>(6)? != 0,
+            stock_on_hand: r.get(7)?,
+            expiry_date: r.get(8)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -205,15 +208,18 @@ pub fn services(conn: &Connection) -> Result<Vec<Service>> {
 pub fn save_service(conn: &Connection, service: &Service) -> Result<()> {
     conn.execute(
         "INSERT INTO services
-           (id, name, kind, price_minor, cost_minor, collect_before, requires_prescription)
-         VALUES (?1,?2,?3,?4,?5,?6,?7)
+           (id, name, kind, price_minor, cost_minor, collect_before, requires_prescription,
+            stock_on_hand, expiry_date)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            kind = excluded.kind,
            price_minor = excluded.price_minor,
            cost_minor = excluded.cost_minor,
            collect_before = excluded.collect_before,
-           requires_prescription = excluded.requires_prescription",
+           requires_prescription = excluded.requires_prescription,
+           stock_on_hand = excluded.stock_on_hand,
+           expiry_date = excluded.expiry_date",
         params![
             service.id,
             service.name.trim(),
@@ -221,7 +227,9 @@ pub fn save_service(conn: &Connection, service: &Service) -> Result<()> {
             service.price_minor,
             service.cost_minor,
             service.collect_before,
-            service.requires_prescription
+            service.requires_prescription,
+            service.stock_on_hand,
+            service.expiry_date
         ],
     )?;
     Ok(())
@@ -237,7 +245,8 @@ pub fn archive_service(conn: &Connection, id: &str) -> Result<()> {
 
 pub fn service_by_id(conn: &Connection, id: &str) -> Result<Option<Service>> {
     conn.query_row(
-        "SELECT id, name, kind, price_minor, cost_minor, collect_before, requires_prescription
+        "SELECT id, name, kind, price_minor, cost_minor, collect_before, requires_prescription,
+                stock_on_hand, expiry_date
            FROM services WHERE id = ?1 AND archived = 0",
         params![id],
         |r| {
@@ -249,6 +258,8 @@ pub fn service_by_id(conn: &Connection, id: &str) -> Result<Option<Service>> {
                 cost_minor: r.get(4)?,
                 collect_before: r.get::<_, i64>(5)? != 0,
                 requires_prescription: r.get::<_, i64>(6)? != 0,
+                stock_on_hand: r.get(7)?,
+                expiry_date: r.get(8)?,
             })
         },
     )
@@ -271,7 +282,8 @@ pub fn margin_since(conn: &Connection, since: i64) -> Result<i64> {
 pub fn lines(conn: &Connection, visit_id: &str) -> Result<Vec<Line>> {
     let mut stmt = conn.prepare(
         "SELECT l.id, l.visit_id, l.kind, l.name, l.price_minor, l.collect_before,
-                COALESCE(l.dose,''), COALESCE(l.instructions,''),
+                COALESCE(l.dose,''), COALESCE(l.instructions,''), l.service_id,
+                l.quantity_prescribed, l.quantity_given,
                 COALESCE(l.prescriber,''), COALESCE(l.source,''), l.waived_by, l.delivered_at,
                 COALESCE((SELECT SUM(pl.amount_minor) FROM payment_lines pl
                            JOIN payments p ON p.id = pl.payment_id
@@ -293,18 +305,22 @@ pub fn lines(conn: &Connection, visit_id: &str) -> Result<Vec<Line>> {
             collect_before: r.get::<_, i64>(5)? != 0,
             dose: r.get(6)?,
             instructions: r.get(7)?,
-            prescriber: r.get(8)?,
-            source: r.get(9)?,
-            waived_by: r.get(10)?,
-            delivered_at: r.get(11)?,
-            paid_minor: r.get(12)?,
-            on_account: r.get::<_, i64>(13)? != 0,
+            prescriber: r.get(11)?,
+            source: r.get(12)?,
+            waived_by: r.get(13)?,
+            delivered_at: r.get(14)?,
+            paid_minor: r.get(15)?,
+            on_account: r.get::<_, i64>(16)? != 0,
+            service_id: r.get(8)?,
+            quantity_prescribed: r.get(9)?,
+            quantity_given: r.get(10)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
 
+#[cfg(test)]
 pub fn add_line(
     conn: &Connection,
     visit_id: &str,
@@ -312,11 +328,30 @@ pub fn add_line(
     prescriber: &str,
     source: &str,
 ) -> Result<String> {
+    add_line_full(conn, visit_id, service, prescriber, source, "", "", 0)
+}
+
+/// `add_line` with the order snapshot carried onto the row: the catalog id,
+/// the dose/instructions the doctor typed, and how much was prescribed. The
+/// snapshot is what the Pharmacy screen reads later, so catalog edits made
+/// afterwards never change what was ordered.
+#[allow(clippy::too_many_arguments)]
+pub fn add_line_full(
+    conn: &Connection,
+    visit_id: &str,
+    service: &Service,
+    prescriber: &str,
+    source: &str,
+    dose: &str,
+    instructions: &str,
+    quantity_prescribed: i64,
+) -> Result<String> {
     let id = new_id();
     conn.execute(
         "INSERT INTO visit_lines
-           (id, visit_id, kind, name, price_minor, cost_minor, collect_before, prescriber, source)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+           (id, visit_id, kind, name, price_minor, cost_minor, collect_before, prescriber,
+            source, dose, instructions, service_id, quantity_prescribed)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
         params![
             id,
             visit_id,
@@ -326,10 +361,81 @@ pub fn add_line(
             service.cost_minor,
             service.collect_before,
             prescriber,
-            source
+            source,
+            dose,
+            instructions,
+            service.id,
+            quantity_prescribed.max(0)
         ],
     )?;
     Ok(id)
+}
+
+/// Give `quantity` of a drug line: append the dispense, top up the line, drop
+/// tracked stock by the same amount, and mark the medication request given.
+/// One transaction, so the counts can never disagree. Returns the quantity
+/// still left to give after this give.
+pub fn record_drug_given(conn: &Connection, line_id: &str, quantity: i64, by: &str) -> Result<i64> {
+    if quantity <= 0 {
+        return Err(anyhow::anyhow!("quantity must be positive"));
+    }
+    tx(conn, |conn| {
+        let (visit_id, service_id): (String, Option<String>) = conn
+            .query_row(
+                "SELECT visit_id, service_id FROM visit_lines WHERE id = ?1 AND deleted_at IS NULL",
+                params![line_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("line not found"))?;
+        let given = quantity;
+        conn.execute(
+            "INSERT INTO dispenses (id, line_id, service_id, quantity, given_by, given_at)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![new_id(), line_id, service_id, given, by, now()],
+        )?;
+        conn.execute(
+            "UPDATE visit_lines SET quantity_given = quantity_given + ?2, delivered_by = ?3
+              WHERE id = ?1",
+            params![line_id, given, by],
+        )?;
+        if let Some(service_id) = service_id.as_deref() {
+            conn.execute(
+                "UPDATE services SET stock_on_hand = MAX(stock_on_hand - ?2, 0)
+                  WHERE id = ?1 AND stock_on_hand IS NOT NULL",
+                params![service_id, given],
+            )?;
+        }
+        conn.execute(
+            "UPDATE medication_requests SET dispense_status = 'dispensed'
+              WHERE line_id = ?1 AND deleted_at IS NULL",
+            params![line_id],
+        )?;
+        let left: i64 = conn.query_row(
+            "SELECT MAX(quantity_prescribed - quantity_given, 0) FROM visit_lines WHERE id = ?1",
+            params![line_id],
+            |r| r.get(0),
+        )?;
+        let _ = visit_id;
+        Ok(left)
+    })
+}
+
+/// ISO date (`YYYY-MM-DD`) for "today". Lexicographic order matches date
+/// order, which is all expiry comparisons need.
+pub fn today_iso() -> String {
+    let days = now().div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (365 * yoe + yoe / 4 - yoe / 100);
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 /// Append a legacy order row. Service requests point at this row, and the lab
@@ -767,6 +873,68 @@ mod tests {
             lines(conn, &visit_id).expect("lines")[0].status(),
             "On account"
         );
+    }
+
+    #[test]
+    fn migration_5_applies_to_a_populated_v4_database() {
+        // Regression: the v5 backfill copied quantity_prescribed from a
+        // subquery that is NULL for every line without a medication request
+        // (labs, consults, pre-projection rows). On a real database that
+        // tripped the new NOT NULL column; empty test databases never saw it.
+        let path =
+            std::env::temp_dir().join(format!("clinic-mig5-{}-{}.db", std::process::id(), now()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = Store::open(&path).expect("open");
+        store.migrate(&MIGRATIONS[..4]).expect("migrations 1-4");
+        let conn = store.conn();
+        let patient = create_patient(conn, "Old Visit", "", None, "", "").expect("patient");
+        let visit = create_visit(conn, &patient.id, "doctor", "Mary").expect("visit");
+        // A lab line (no medication request behind it) and a delivered one.
+        conn.execute(
+            "INSERT INTO visit_lines (id, visit_id, kind, name, price_minor) \
+             VALUES ('line-lab', ?1, 'lab', 'Malaria test', 2000)",
+            params![visit.id],
+        )
+        .expect("lab line");
+        conn.execute(
+            "INSERT INTO visit_lines (id, visit_id, kind, name, price_minor, delivered_at) \
+             VALUES ('line-consult', ?1, 'consultation', 'Consultation', 0, ?2)",
+            params![visit.id, now()],
+        )
+        .expect("consult line");
+        let _ = conn;
+
+        store
+            .migrate(MIGRATIONS)
+            .expect("migration 5 on populated db");
+
+        let conn = store.conn();
+        let rows: Vec<(String, i64, i64, Option<String>)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, quantity_prescribed, quantity_given, service_id \
+                       FROM visit_lines ORDER BY id",
+                )
+                .expect("prepare");
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .expect("query");
+            mapped.collect::<rusqlite::Result<Vec<_>>>().expect("rows")
+        };
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "line-consult".to_owned(),
+                    0,
+                    0,
+                    Some("svc-consult".to_owned())
+                ),
+                ("line-lab".to_owned(), 0, 0, Some("svc-malaria".to_owned())),
+            ],
+            "backfill leaves 0 where there was nothing to copy, and links services by name"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -12,7 +12,7 @@ impl Module for Queue {
         ModuleId::Queue
     }
     fn icon(&self) -> Icon {
-        Icon::USER
+        Icon::named("users").unwrap_or(Icon::USER)
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, state: &mut State) {
@@ -164,13 +164,19 @@ impl Module for Queue {
 
         let board = state.board.clone();
         let total = board.len();
-        let groups: [(&str, &[&str]); 3] = [
+        // Lab and Pharmacy work is derived from unfinished lines, so a
+        // patient can appear in both columns at once; the other columns
+        // still follow the encounter stage.
+        // (Lab/Pharmacy columns below still key off encounter stage;
+        // the derived queues drive Serve next on those screens.)
+        let groups: [(&str, &[&str]); 4] = [
             ("Waiting", &["waiting", "triage"]),
             ("In care", &["doctor"]),
-            ("Lab / Rx", &["lab", "pharmacy"]),
+            ("Lab", &["lab"]),
+            ("Pharmacy", &["pharmacy"]),
         ];
         if ui.available_width() >= 960.0 {
-            ui.columns(3, |columns| {
+            ui.columns(4, |columns| {
                 for (index, column) in columns.iter_mut().enumerate() {
                     let (label, stations) = groups[index];
                     column_ui(column, state, &board, label, stations, total);
@@ -256,7 +262,8 @@ fn wait_word(encounter: &Encounter) -> String {
     let stage = match encounter.status.as_str() {
         "waiting" | "triage" => "Waiting",
         "doctor" => "In care",
-        "lab" | "pharmacy" => "At lab / Rx",
+        "lab" => "At lab",
+        "pharmacy" => "At pharmacy",
         _ => "Here",
     };
     format!("{stage} {}m", minutes_waiting(encounter.arrived_at))

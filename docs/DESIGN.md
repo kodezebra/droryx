@@ -12,7 +12,7 @@ A local-first outpatient clinic app built like the till: **one flow, one counter
 | Consultation may cost nothing | `price_minor = 0` in the service catalog → **No charge**. Clinic-wide setting, no per-patient toggle in v1 |
 | **Treat first** is the default; a service may be set to **pay first** | Care is never delayed; a clinic that wants pay-first gets it per service |
 | Always allow **Treat now, pay later** with a reason | Money never withholds care |
-| One counter: cashier if present, else reception | One shared payment screen; no lab/pharmacy tills in v1 |
+| One counter: cashier if present, else reception | One shared payment screen (the till stays one); Lab and Pharmacy are separate screens/queues but take no money |
 | Partial payments supported in data, not prominent in UI | Deposits and split tenders work; the obvious button is "pay this line" |
 | Status is always a **word**, colour only reinforces | Readable in any lighting or contrast theme |
 

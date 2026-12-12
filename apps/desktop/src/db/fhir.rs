@@ -97,6 +97,7 @@ pub struct ServiceRequest {
 #[derive(Clone, Debug)]
 pub struct MedicationRequest {
     pub id: String,
+    pub line_id: Option<String>,
     pub drug_code: String,
     pub drug_name: String,
     pub dosage: String,
@@ -520,16 +521,18 @@ pub fn add_medication_request(
     instructions: &str,
     unit_price_minor: i64,
     by: &str,
+    line_id: Option<&str>,
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO medication_requests
-            (id, encounter_id, patient_id, drug_code, drug_name, dosage, frequency,
+            (id, encounter_id, patient_id, line_id, drug_code, drug_name, dosage, frequency,
              duration_days, quantity_prescribed, instructions, unit_price_minor, ordered_at, prescriber)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         params![
             new_id(),
             encounter_id,
             patient_id,
+            line_id,
             code,
             name,
             dosage,
@@ -550,7 +553,7 @@ pub fn medication_requests(
     encounter_id: &str,
 ) -> Result<Vec<MedicationRequest>> {
     let mut stmt = conn.prepare(
-        "SELECT id, drug_code, drug_name, dosage, frequency, duration_days,
+        "SELECT id, line_id, drug_code, drug_name, dosage, frequency, duration_days,
                 quantity_prescribed, COALESCE(instructions,''), dispense_status,
                 unit_price_minor, ordered_at
            FROM medication_requests WHERE encounter_id = ?1 AND deleted_at IS NULL ORDER BY rowid",
@@ -558,16 +561,17 @@ pub fn medication_requests(
     let rows = stmt.query_map(params![encounter_id], |r| {
         Ok(MedicationRequest {
             id: r.get(0)?,
-            drug_code: r.get(1)?,
-            drug_name: r.get(2)?,
-            dosage: r.get(3)?,
-            frequency: r.get(4)?,
-            duration_days: r.get(5)?,
-            quantity_prescribed: r.get(6)?,
-            instructions: r.get(7)?,
-            dispense_status: r.get(8)?,
-            unit_price_minor: r.get(9)?,
-            ordered_at: r.get(10)?,
+            line_id: r.get(1)?,
+            drug_code: r.get(2)?,
+            drug_name: r.get(3)?,
+            dosage: r.get(4)?,
+            frequency: r.get(5)?,
+            duration_days: r.get(6)?,
+            quantity_prescribed: r.get(7)?,
+            instructions: r.get(8)?,
+            dispense_status: r.get(9)?,
+            unit_price_minor: r.get(10)?,
+            ordered_at: r.get(11)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()

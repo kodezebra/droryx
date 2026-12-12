@@ -1,5 +1,5 @@
 use crate::modules::{self, Module, unit_input};
-use crate::state::{ModuleId, Role, State, Station};
+use crate::state::{ModuleId, State, Station};
 use crate::theme;
 use std::path::PathBuf;
 use ui_kit::components;
@@ -243,14 +243,19 @@ impl ClinicShell {
 
         components::section_title(ui, "This visit");
         components::caption(ui, "Today's lines, newest first.");
-        let clinical = self.state.role() == Role::Clinician;
+        let see_money = self.state.sees_money();
         for line in &self.state.lines {
             ui.horizontal(|ui| {
                 ui.label(&line.name);
-                if !clinical {
+                if see_money {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         crate::modules::status_badge(ui, line.status());
                         ui.label(components::numeric(self.state.money(line.price_minor)));
+                    });
+                } else {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Payment as a word only: never an amount off-Counter.
+                        crate::modules::status_badge(ui, line.status());
                     });
                 }
             });
@@ -266,6 +271,25 @@ impl ClinicShell {
                 if let Err(e) = self.state.finish_visit() {
                     self.state.notice = Some(e.to_string());
                 }
+            }
+        } else if active == ModuleId::Lab {
+            if components::primary_button(ui, "Open Lab").clicked() {
+                // The workspace below is already the Lab screen; this heads
+                // staff to the derived Lab queue via Serve next there.
+                self.state.notice = Some("Use Serve next in Lab".to_owned());
+            }
+        } else if active == ModuleId::Pharmacy {
+            let pay_first = self
+                .state
+                .lines
+                .iter()
+                .any(|line| line.kind == "drug" && line.collect_before && line.needs_payment());
+            if pay_first {
+                components::caption(ui, "Pay at counter first");
+            }
+            if components::primary_button(ui, "Give medicine in Pharmacy").clicked() {
+                self.state.notice =
+                    Some("Type the quantity on the row, then Give medicine".to_owned());
             }
         } else if active == ModuleId::Counter {
             if components::primary_button(ui, "Take payment").clicked() {
@@ -436,7 +460,7 @@ impl ClinicShell {
         // The role switcher stays, but it is named rather than three orphan
         // labels. The patient lives in the banner, not in the chrome.
         ui.label("Working as:");
-        for name in ["Mary", "Dr A", "Owner"] {
+        for name in ["Mary", "Dr A", "Lab", "Pharmacy", "Owner"] {
             let selected = self.state.staff == name;
             if ui.selectable_label(selected, name).clicked() {
                 self.state.staff = name.to_owned();
@@ -624,7 +648,13 @@ mod tests {
 
     #[test]
     fn every_role_station_has_a_registered_key() {
-        for role in [Role::Front, Role::Clinician, Role::Owner] {
+        for role in [
+            Role::Front,
+            Role::Clinician,
+            Role::Lab,
+            Role::Pharmacy,
+            Role::Owner,
+        ] {
             for (index, station) in Station::for_role(role).into_iter().enumerate() {
                 assert!(
                     station_key(index).is_some(),
