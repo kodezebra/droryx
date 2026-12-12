@@ -225,13 +225,19 @@ impl ClinicShell {
             .state
             .visits
             .iter()
-            .find(|v| Some(&v.id) == self.state.pinned_visit.as_ref());
-        if let Some(v) = visit {
-            components::caption(ui, &format!("#{} · {}", v.queue_no, v.status));
+            .find(|v| Some(&v.id) == self.state.pinned_visit.as_ref())
+            .map(|v| (v.queue_no, v.status.clone()));
+        if let Some((queue_no, status)) = &visit {
+            components::caption(ui, &format!("#{queue_no} · {status}"));
         }
         // The allergy is a callout, not a badge, and is visible in every role.
         if !patient.allergies.is_empty() {
             self.allergy_callout(ui, &patient.allergies);
+        }
+        // An abnormal lab result is the other fact that changes what happens
+        // next, so it sits beside the allergy, in words.
+        if let Some(result) = self.state.abnormal_result.clone() {
+            crate::modules::result_callout(ui, &mut self.state, &result);
         }
         ui.separator();
 
@@ -269,7 +275,10 @@ impl ClinicShell {
                 }
             }
         } else if active == ModuleId::Queue {
-            let status = visit.map(|v| v.status.as_str()).unwrap_or("");
+            let status = visit
+                .as_ref()
+                .map(|(_, status)| status.as_str())
+                .unwrap_or("");
             if status == "waiting" && components::primary_button(ui, "Send to doctor").clicked() {
                 if let Some(id) = self.state.pinned_visit.clone() {
                     if let Err(e) = self.state.send_to_doctor(&id) {

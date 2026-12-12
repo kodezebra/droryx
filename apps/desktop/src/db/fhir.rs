@@ -85,6 +85,8 @@ pub struct Condition {
 #[derive(Clone, Debug)]
 pub struct ServiceRequest {
     pub id: String,
+    pub line_id: Option<String>,
+    pub order_id: Option<String>,
     pub catalog_code: String,
     pub test_name: String,
     pub status: String,
@@ -342,30 +344,162 @@ pub fn add_service_request(
     code: &str,
     name: &str,
     price_minor: i64,
+    line_id: Option<&str>,
+    order_id: Option<&str>,
     by: &str,
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO service_requests
-            (id, encounter_id, patient_id, catalog_code, test_name, price_minor, ordered_at, ordered_by)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![new_id(), encounter_id, patient_id, code, name, price_minor, now(), by],
+            (id, encounter_id, patient_id, line_id, order_id, catalog_code, test_name,
+             price_minor, ordered_at, ordered_by)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![
+            new_id(),
+            encounter_id,
+            patient_id,
+            line_id,
+            order_id,
+            code,
+            name,
+            price_minor,
+            now(),
+            by
+        ],
     )?;
     Ok(())
 }
 
 pub fn service_requests(conn: &Connection, encounter_id: &str) -> Result<Vec<ServiceRequest>> {
     let mut stmt = conn.prepare(
-        "SELECT id, catalog_code, test_name, status, price_minor, ordered_at
+        "SELECT id, line_id, order_id, catalog_code, test_name, status, price_minor, ordered_at
            FROM service_requests WHERE encounter_id = ?1 AND deleted_at IS NULL ORDER BY rowid",
     )?;
     let rows = stmt.query_map(params![encounter_id], |r| {
         Ok(ServiceRequest {
             id: r.get(0)?,
-            catalog_code: r.get(1)?,
-            test_name: r.get(2)?,
-            status: r.get(3)?,
-            price_minor: r.get(4)?,
-            ordered_at: r.get(5)?,
+            line_id: r.get(1)?,
+            order_id: r.get(2)?,
+            catalog_code: r.get(3)?,
+            test_name: r.get(4)?,
+            status: r.get(5)?,
+            price_minor: r.get(6)?,
+            ordered_at: r.get(7)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
+/// The lab records a sample as taken, but the request is not complete until a
+/// result is filed. Completed requests are skipped so a double tap is harmless.
+pub fn start_sample(conn: &Connection, request_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE service_requests SET status = 'in_progress'
+          WHERE id = ?1 AND status = 'ordered' AND deleted_at IS NULL",
+        params![request_id],
+    )?;
+    Ok(())
+}
+
+/// File one laboratory result. One transaction keeps the legacy order, the
+/// result row, the FHIR observation and the request status in agreement.
+pub fn record_lab_result(
+    conn: &Connection,
+    request_id: &str,
+    value_text: &str,
+    unit: &str,
+    flag: &str,
+    by: &str,
+) -> Result<()> {
+    super::tx(conn, |conn| {
+        let (encounter_id, patient_id, order_id, code, name): (
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+        ) = conn.query_row(
+            "SELECT encounter_id, patient_id, order_id, catalog_code, test_name
+               FROM service_requests WHERE id = ?1 AND deleted_at IS NULL",
+            params![request_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        if let Some(order_id) = &order_id {
+            conn.execute(
+                "INSERT INTO results (id, order_id, value, unit, resulted_at, resulted_by)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
+                params![new_id(), order_id, value_text, unit, now(), by],
+            )?;
+            conn.execute(
+                "UPDATE orders SET status = 'completed'
+                  WHERE id = ?1 AND deleted_at IS NULL",
+                params![order_id],
+            )?;
+        }
+        let numeric = value_text.trim().parse::<f64>().ok();
+        add_observation(
+            conn,
+            &encounter_id,
+            &patient_id,
+            "laboratory",
+            &code,
+            &name,
+            numeric,
+            value_text,
+            unit,
+            flag,
+            by,
+        )?;
+        conn.execute(
+            "UPDATE service_requests
+                SET status = 'completed', completed_at = ?2
+              WHERE id = ?1 AND deleted_at IS NULL",
+            params![request_id, now()],
+        )?;
+        Ok(())
+    })
+}
+
+/// Requests on this encounter without a filed result. Only laboratory items
+/// count; a procedure ordered in the same note must not hold the note open.
+pub fn pending_lab_results(conn: &Connection, encounter_id: &str) -> Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM service_requests sr
+          WHERE sr.encounter_id = ?1 AND sr.status != 'completed' AND sr.deleted_at IS NULL
+            AND (sr.catalog_code IN (SELECT id FROM services WHERE kind = 'lab')
+                 OR sr.test_name IN (SELECT name FROM services WHERE kind = 'lab'))",
+        params![encounter_id],
+        |r| r.get(0),
+    )
+    .map_err(Into::into)
+}
+
+/// The newest abnormal laboratory result on file for a patient. Word-first
+/// callouts read this; normal results stay in the chart and never interrupt.
+pub fn abnormal_results(
+    conn: &Connection,
+    patient_id: &str,
+    limit: i64,
+) -> Result<Vec<Observation>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, code, display_name, category, value_numeric,
+                COALESCE(value_text,''), COALESCE(unit,''), COALESCE(abnormal_flag,''), recorded_at
+           FROM observations
+          WHERE patient_id = ?1 AND category = 'laboratory'
+            AND abnormal_flag IN ('A','H','L','CRIT') AND deleted_at IS NULL
+          ORDER BY recorded_at DESC, rowid DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![patient_id, limit], |r| {
+        Ok(Observation {
+            id: r.get(0)?,
+            code: r.get(1)?,
+            display_name: r.get(2)?,
+            category: r.get(3)?,
+            value_numeric: r.get(4)?,
+            value_text: r.get(5)?,
+            unit: r.get(6)?,
+            abnormal_flag: r.get(7)?,
+            recorded_at: r.get(8)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()

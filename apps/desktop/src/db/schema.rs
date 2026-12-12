@@ -308,4 +308,33 @@ pub const MIGRATIONS: &[Migration] = &[
             CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(invoice_id);
         "#,
     },
+    Migration {
+        version: 4,
+        name: "lab_results_and_consult_drafts",
+        sql: r#"
+            -- A service request now points at the legacy visit line it came
+            -- from, so the lab can file a result against the exact row the
+            -- doctor sees instead of matching on a name.
+            ALTER TABLE service_requests ADD COLUMN line_id TEXT REFERENCES visit_lines(id);
+            CREATE INDEX IF NOT EXISTS idx_service_requests_line ON service_requests(line_id);
+
+            -- An uncommitted consultation note. This is working state, not a
+            -- clinical record: it is written when a doctor orders a lab test
+            -- and holds the consult, then consumed when the note is signed.
+            -- Append-only; `consumed_at` marks the version that became a note.
+            CREATE TABLE IF NOT EXISTS consult_drafts (
+                id           TEXT PRIMARY KEY,
+                encounter_id TEXT NOT NULL REFERENCES encounters(id),
+                payload_json TEXT NOT NULL,
+                saved_at     INTEGER NOT NULL,
+                saved_by     TEXT,
+                consumed_at  INTEGER,
+                origin       TEXT NOT NULL DEFAULT 'local',
+                lamport      INTEGER NOT NULL DEFAULT 0,
+                deleted_at   TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_consult_drafts_encounter
+                ON consult_drafts(encounter_id);
+        "#,
+    },
 ];

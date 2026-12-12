@@ -311,13 +311,14 @@ pub fn add_line(
     service: &Service,
     prescriber: &str,
     source: &str,
-) -> Result<()> {
+) -> Result<String> {
+    let id = new_id();
     conn.execute(
         "INSERT INTO visit_lines
            (id, visit_id, kind, name, price_minor, cost_minor, collect_before, prescriber, source)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
-            new_id(),
+            id,
             visit_id,
             service.kind,
             service.name,
@@ -327,6 +328,70 @@ pub fn add_line(
             prescriber,
             source
         ],
+    )?;
+    Ok(id)
+}
+
+/// Append a legacy order row. Service requests point at this row, and the lab
+/// writes one `results` row per order, so the printer and the old screens keep
+/// working without a second source of truth.
+pub fn add_order(conn: &Connection, visit_id: &str, name: &str, by: &str) -> Result<String> {
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO orders (id, visit_id, name, status, ordered_by, created_at)
+         VALUES (?1,?2,?3,'ordered',?4,?5)",
+        params![id, visit_id, name, by, now()],
+    )?;
+    Ok(id)
+}
+
+#[derive(Clone, Debug)]
+pub struct ConsultDraft {
+    pub id: String,
+    pub encounter_id: String,
+    pub payload_json: String,
+}
+
+/// Persist an uncommitted consultation. The payload is a private, escaped
+/// line format owned by the state layer; nothing else reads it.
+pub fn save_consult_draft(
+    conn: &Connection,
+    encounter_id: &str,
+    payload: &str,
+    by: &str,
+) -> Result<String> {
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO consult_drafts (id, encounter_id, payload_json, saved_at, saved_by)
+         VALUES (?1,?2,?3,?4,?5)",
+        params![id, encounter_id, payload, now(), by],
+    )?;
+    Ok(id)
+}
+
+pub fn latest_consult_draft(conn: &Connection, encounter_id: &str) -> Result<Option<ConsultDraft>> {
+    conn.query_row(
+        "SELECT id, encounter_id, payload_json
+           FROM consult_drafts
+          WHERE encounter_id = ?1 AND consumed_at IS NULL AND deleted_at IS NULL
+          ORDER BY rowid DESC LIMIT 1",
+        params![encounter_id],
+        |r| {
+            Ok(ConsultDraft {
+                id: r.get(0)?,
+                encounter_id: r.get(1)?,
+                payload_json: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub fn consume_consult_draft(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE consult_drafts SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL",
+        params![id, now()],
     )?;
     Ok(())
 }
@@ -350,7 +415,7 @@ pub fn waive_line(conn: &Connection, line_id: &str, by: &str, reason: &str) -> R
 /// `storage::Store` exposes only a shared connection, so product transactions
 /// use explicit BEGIN/COMMIT rather than `Connection::transaction` (which needs
 /// `&mut`). Rollback on any error; nothing is half-written.
-fn tx<T>(conn: &Connection, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+pub(crate) fn tx<T>(conn: &Connection, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     match work(conn) {
         Ok(value) => {

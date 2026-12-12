@@ -5,7 +5,8 @@ mod queue;
 mod services;
 mod today;
 
-use crate::state::{ModuleId, State};
+use crate::db::fhir::Observation;
+use crate::state::{ModuleId, State, Station};
 use ui_kit::components;
 use ui_kit::icons::Icon;
 use ui_kit::theme;
@@ -184,6 +185,60 @@ pub(crate) fn status_badge(ui: &mut egui::Ui, word: &str) {
         _ => palette.text_muted,
     };
     components::badge(ui, word, color);
+}
+
+/// Abnormal laboratory results interrupt once, in words. Normal results stay
+/// in the chart; the action goes to the place that can show the detail.
+pub(crate) fn result_callout(ui: &mut egui::Ui, state: &mut State, observation: &Observation) {
+    let palette = theme::current(ui.ctx());
+    let (word, ink) = match observation.abnormal_flag.as_str() {
+        "CRIT" => ("Critical result", palette.danger),
+        "A" => ("Abnormal result", palette.danger),
+        "H" => ("High result", palette.warning),
+        "L" => ("Low result", palette.warning),
+        _ => ("Result", palette.text_muted),
+    };
+    let tint = palette.surface.mix(ink, 0.14);
+    egui::Frame::NONE
+        .fill(egui::Color32::from(tint))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from(ink)))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 10))
+        .show(ui, |ui| {
+            ui.label(components::semibold(word).color(egui::Color32::from(ink)));
+            let mut detail = observation.display_name.clone();
+            if !observation.value_text.is_empty() {
+                detail.push_str(" · ");
+                detail.push_str(&observation.value_text);
+            }
+            if !observation.unit.is_empty() {
+                detail.push(' ');
+                detail.push_str(&observation.unit);
+            }
+            ui.label(egui::RichText::new(detail).color(egui::Color32::from(palette.text)));
+            if ui
+                .add_sized([150.0, 36.0], egui::Button::new("Review in Labs"))
+                .clicked()
+            {
+                state.chart_tab = 1;
+                if state.stations().contains(&Station::Doctor) {
+                    state.open(ModuleId::Consult);
+                } else {
+                    state.open(ModuleId::Chart);
+                }
+            }
+        });
+}
+
+/// The flag as a word for the chart's Lab list. An empty flag means normal.
+pub(crate) fn result_flag_word(flag: &str) -> &'static str {
+    match flag {
+        "CRIT" => "Critical",
+        "H" => "High",
+        "L" => "Low",
+        "A" => "Abnormal",
+        _ => "",
+    }
 }
 
 pub(crate) fn hint(ui: &mut egui::Ui, key: &'static str, text: &str, state: &mut State) {
