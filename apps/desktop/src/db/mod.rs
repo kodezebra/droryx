@@ -1,5 +1,6 @@
 pub mod fhir;
 pub mod schema;
+pub mod terminology;
 pub mod types;
 
 pub use schema::{APPLICATION_ID, MIGRATIONS};
@@ -374,6 +375,52 @@ pub fn add_line_full(
         ],
     )?;
     Ok(id)
+}
+
+/// Append a diagnosis to `visit_diagnoses` and return its new `id`.
+pub fn record_visit_diagnosis(
+    conn: &Connection,
+    visit_id: &str,
+    icd10_code: &str,
+    icd10_title: &str,
+    clinician_term: &str,
+    recorded_by: &str,
+) -> Result<String> {
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO visit_diagnoses
+           (id, visit_id, icd10_code, icd10_title_snapshot, clinician_term_snapshot,
+            is_primary, recorded_at, recorded_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)",
+        params![
+            id,
+            visit_id,
+            icd10_code,
+            icd10_title,
+            clinician_term,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                .to_string(),
+            recorded_by,
+        ],
+    )?;
+    Ok(id)
+}
+
+/// Silently attach `diagnosis_id` and `icd10_code_snapshot` to an existing `visit_lines` row.
+pub fn link_line_diagnosis(
+    conn: &Connection,
+    line_id: &str,
+    diagnosis_id: &str,
+    icd10_code: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE visit_lines SET diagnosis_id = ?1, icd10_code_snapshot = ?2 WHERE id = ?3",
+        params![diagnosis_id, icd10_code, line_id],
+    )?;
+    Ok(())
 }
 
 /// Give `quantity` of a drug line: append the dispense, top up the line, drop

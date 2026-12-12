@@ -124,11 +124,45 @@ impl Module for Lab {
                 });
 
                 if state.lab_result_line.as_deref() == Some(line.id.as_str()) {
+                    let tpl = state.terminology.find_lab_template(&line.name);
+                    if let Some(tpl) = tpl.as_ref() {
+                        components::caption(ui, &format!("{} · LOINC {}", tpl.name, tpl.code));
+                    }
+                    if state.lab_result_unit.is_empty() {
+                        if let Some(u) = tpl.as_ref().and_then(|t| t.unit.as_ref()) {
+                            state.lab_result_unit = u.clone();
+                        }
+                    }
                     ui.add_space(4.0);
+                    if let Some(rr) = tpl.as_ref().and_then(|t| t.ref_range.as_ref()) {
+                        components::caption(ui, &format!("Ref: {rr}"));
+                    }
                     ui.horizontal_wrapped(|ui| {
                         text_field(ui, &mut state.lab_result_value, "Result", 140.0);
                         text_field(ui, &mut state.lab_result_unit, "Unit", 90.0);
-                        if crate::state::qualitative_test(&line.name) {
+                        if let Some(picks) = tpl.as_ref().and_then(|t| t.quick_picks.as_ref()) {
+                            for pick in picks.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                                if ui
+                                    .add_sized(
+                                        [88.0, 44.0],
+                                        egui::Button::selectable(
+                                            state.lab_result_value == pick,
+                                            pick,
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    state.lab_result_value = pick.to_owned();
+                                    if pick.eq_ignore_ascii_case("Positive")
+                                        || pick.eq_ignore_ascii_case("Abnormal")
+                                    {
+                                        state.lab_result_flag = "A".to_owned();
+                                    } else {
+                                        state.lab_result_flag.clear();
+                                    }
+                                }
+                            }
+                        } else if crate::state::qualitative_test(&line.name) {
                             if ui
                                 .selectable_label(state.lab_result_value == "Positive", "Positive")
                                 .clicked()

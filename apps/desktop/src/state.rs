@@ -345,6 +345,13 @@ pub struct State {
     pub svc_stock: String,
     pub svc_expiry: String,
 
+    pub terminology: crate::db::terminology::TerminologyStore,
+    pub dx_query: String,
+    pub dx_dept: Option<String>,
+    pub dx_hits: Vec<crate::db::terminology::DiagnosisHit>,
+    pub dx_selected: Option<crate::db::terminology::DiagnosisHit>,
+    pub dx_bundles: Vec<crate::db::terminology::OrderBundle>,
+
     // Form drafts. Plain Strings: this app is used by non-tech staff, so every
     // field is a word they can edit, never a typed domain object.
     pub new_name: String,
@@ -400,6 +407,16 @@ impl State {
     pub fn new(store: Store, settings: Settings) -> Result<Self> {
         let currency = settings.currency();
         let theme = settings.theme();
+        let terminology = {
+            let hot = std::path::Path::new("terminology.db");
+            let cold = std::path::Path::new("terminology_cold.db");
+            if hot.exists() {
+                crate::db::terminology::TerminologyStore::open(hot, Some(cold))?
+            } else {
+                crate::db::terminology::TerminologyStore::open_in_memory_seeded()?
+            }
+        };
+        let dx_hits = terminology.search_diagnoses("", None).unwrap_or_default();
         let mut state = Self {
             store,
             settings,
@@ -428,6 +445,12 @@ impl State {
             svc_name: String::new(),
             svc_kind: "service".to_owned(),
             svc_price: String::new(),
+            terminology,
+            dx_query: String::new(),
+            dx_dept: None,
+            dx_hits,
+            dx_selected: None,
+            dx_bundles: Vec::new(),
             svc_cost: String::new(),
             svc_collect_before: false,
             svc_requires_prescription: false,
@@ -899,6 +922,55 @@ impl State {
         db::fhir::encounter_by_visit(self.store.conn(), visit_id)
             .ok()
             .flatten()
+    }
+
+    pub fn apply_diagnosis_bundle(&mut self, bundle: &crate::db::terminology::OrderBundle) {
+        let Some(visit_id) = self.pinned_visit.clone() else {
+            self.notice = Some("Select a patient visit first.".to_owned());
+            return;
+        };
+        let Some(dx) = self.dx_selected.clone() else {
+            return;
+        };
+        let conn = self.store.conn();
+        let Ok(dx_id) = crate::db::record_visit_diagnosis(
+            conn,
+            &visit_id,
+            &dx.code,
+            &dx.title,
+            &dx.title,
+            &self.staff,
+        ) else {
+            self.notice = Some("Could not save diagnosis.".to_owned());
+            return;
+        };
+
+        let mut added = 0usize;
+        for item in &bundle.items {
+            if let Some(svc) = self
+                .services
+                .iter()
+                .find(|s| s.id == item.catalog_ref || s.name == item.catalog_ref)
+            {
+                if let Ok(line_id) = crate::db::add_line_full(
+                    conn,
+                    &visit_id,
+                    svc,
+                    &self.staff,
+                    "consult",
+                    "",
+                    "",
+                    item.default_qty,
+                ) {
+                    let _ = crate::db::link_line_diagnosis(conn, &line_id, &dx_id, &dx.code);
+                    added += 1;
+                }
+            }
+        }
+        if let Ok(lines) = crate::db::lines(conn, &visit_id) {
+            self.lines = lines;
+        }
+        self.notice = Some(format!("Added {} ({} items)", bundle.label, added));
     }
 
     pub fn toggle_symptom(&mut self, label: &str) {
