@@ -1,4 +1,4 @@
-use super::{Module, status_badge, text_field};
+use super::{Module, chip_toggle, status_badge, text_field};
 use crate::state::{ModuleId, Role, State};
 use ui_kit::components;
 use ui_kit::icons::Icon;
@@ -107,35 +107,137 @@ impl Module for Services {
             ui,
             "Tests and medicines clinics commonly offer. Add the ones you offer and set your price.",
         );
-        let lab_hits = state.terminology.search_lab_tests("").unwrap_or_default();
-        let drug_hits = state.terminology.search_drugs("").unwrap_or_default();
+        let suggest_before = (
+            state.svc_suggest_query.clone(),
+            state.svc_suggest_scope.clone(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for (label, value) in [
+                ("All", None),
+                ("Tests", Some("Labs")),
+                ("Medicines", Some("Rx")),
+            ] {
+                if chip_toggle(ui, label, state.svc_suggest_scope.as_deref() == value) {
+                    state.svc_suggest_scope = value.map(str::to_owned);
+                }
+            }
+        });
+        let width = ui.available_width();
+        components::search_field_sized(
+            ui,
+            &mut state.svc_suggest_query,
+            "Search tests or medicines — e.g. CBC, panadol",
+            width,
+            38.0,
+        );
+        if (
+            state.svc_suggest_query.as_str(),
+            state.svc_suggest_scope.as_deref(),
+        ) != (suggest_before.0.as_str(), suggest_before.1.as_deref())
+        {
+            state.svc_suggest_limit = 10;
+            state.svc_suggest = None;
+            state.show_svc_form = false;
+        }
+        let limit = state.svc_suggest_limit;
+        let scope = state.svc_suggest_scope.clone();
+        let lab_hits = if scope.as_deref() == Some("Rx") {
+            Vec::new()
+        } else {
+            state
+                .terminology
+                .search_lab_tests(&state.svc_suggest_query, limit)
+                .unwrap_or_default()
+        };
+        let drug_hits = if scope.as_deref() == Some("Labs") {
+            Vec::new()
+        } else {
+            state
+                .terminology
+                .search_drugs(&state.svc_suggest_query, limit)
+                .unwrap_or_default()
+        };
+        let has_more = lab_hits.len() >= limit || drug_hits.len() >= limit;
+        type Row = (
+            String,
+            String,
+            String,
+            &'static str,
+            Option<String>,
+            Option<String>,
+        );
+        let mut not_offered: Vec<Row> = Vec::new();
+        let mut offered: Vec<Row> = Vec::new();
+        for hit in &lab_hits {
+            let oid = offered_service_id(state, "lab", &hit.name, hit.catalog_ref.as_deref());
+            let row = (
+                hit.name.clone(),
+                hit.synonyms.clone(),
+                hit.code.clone(),
+                "lab",
+                hit.catalog_ref.clone(),
+                oid.clone(),
+            );
+            if oid.is_some() {
+                offered.push(row)
+            } else {
+                not_offered.push(row)
+            }
+        }
+        for hit in &drug_hits {
+            let oid = offered_service_id(state, "drug", &hit.name, hit.catalog_ref.as_deref());
+            let row = (
+                hit.name.clone(),
+                hit.synonyms.clone(),
+                hit.code.clone(),
+                "drug",
+                hit.catalog_ref.clone(),
+                oid.clone(),
+            );
+            if oid.is_some() {
+                offered.push(row)
+            } else {
+                not_offered.push(row)
+            }
+        }
+        let shown = not_offered.len();
         components::card(ui, |ui| {
-            for hit in &lab_hits {
-                suggestion_row(
-                    ui,
-                    state,
-                    owner,
-                    &hit.name,
-                    &hit.synonyms,
-                    &hit.code,
-                    "lab",
-                    hit.catalog_ref.as_deref(),
-                );
+            if not_offered.is_empty() && offered.is_empty() {
+                components::caption(ui, "No suggestions match your search.");
             }
-            for hit in &drug_hits {
-                suggestion_row(
-                    ui,
-                    state,
-                    owner,
-                    &hit.name,
-                    &hit.synonyms,
-                    &hit.code,
-                    "drug",
-                    hit.catalog_ref.as_deref(),
-                );
+            for (name, synonyms, code, kind, _catalog_ref, oid) in &not_offered {
+                suggestion_row(ui, state, owner, name, synonyms, code, kind, oid.as_deref());
             }
-            if lab_hits.is_empty() && drug_hits.is_empty() {
-                components::caption(ui, "No suggestions available.");
+            if has_more {
+                if ui
+                    .add_sized([160.0, 44.0], egui::Button::new("Show more"))
+                    .clicked()
+                {
+                    state.svc_suggest_limit += 10;
+                }
+            }
+            if !offered.is_empty() {
+                let label = format!("Already offered ({})", offered.len());
+                if chip_toggle(ui, &label, state.svc_suggest_expanded) {
+                    state.svc_suggest_expanded = !state.svc_suggest_expanded;
+                }
+                if state.svc_suggest_expanded {
+                    for (name, synonyms, code, kind, _catalog_ref, oid) in &offered {
+                        suggestion_row(
+                            ui,
+                            state,
+                            owner,
+                            name,
+                            synonyms,
+                            code,
+                            kind,
+                            oid.as_deref(),
+                        );
+                    }
+                }
+            }
+            if shown > 0 {
+                components::caption(ui, &format!("Showing {shown} to add"));
             }
         });
     }
@@ -204,34 +306,19 @@ fn suggestion_row(
     synonyms: &str,
     code: &str,
     kind: &str,
-    catalog_ref: Option<&str>,
+    offered_id: Option<&str>,
 ) {
-    let offered_id = catalog_ref
-        .filter(|id| state.services.iter().any(|svc| &svc.id == id))
-        .map(str::to_owned)
-        .or_else(|| {
-            state
-                .services
-                .iter()
-                .find(|svc| {
-                    svc.kind == kind
-                        && (svc.name.eq_ignore_ascii_case(name)
-                            || name.to_lowercase().contains(&svc.name.to_lowercase()))
-                })
-                .map(|svc| svc.id.clone())
-        });
     ui.horizontal_wrapped(|ui| {
         ui.label(components::semibold(name));
         status_badge(ui, kind);
         if !synonyms.is_empty() {
             components::caption(ui, &format!("also called {synonyms}"));
         }
-        match &offered_id {
+        match offered_id {
             Some(id) => {
                 status_badge(ui, "Offered");
                 if owner && ui.button("Edit").clicked() {
-                    let id = id.clone();
-                    state.edit_service(&id);
+                    state.edit_service(id);
                 }
             }
             None => {
@@ -257,4 +344,26 @@ fn suggestion_row(
         ui.indent(("suggest", code), |ui| service_form(ui, state));
     }
     ui.separator();
+}
+
+fn offered_service_id(
+    state: &State,
+    kind: &str,
+    name: &str,
+    catalog_ref: Option<&str>,
+) -> Option<String> {
+    catalog_ref
+        .filter(|id| state.services.iter().any(|svc| &svc.id == id))
+        .map(str::to_owned)
+        .or_else(|| {
+            state
+                .services
+                .iter()
+                .find(|svc| {
+                    svc.kind == kind
+                        && (svc.name.eq_ignore_ascii_case(name)
+                            || name.to_lowercase().contains(&svc.name.to_lowercase()))
+                })
+                .map(|svc| svc.id.clone())
+        })
 }

@@ -401,13 +401,16 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             } else {
                 state
                     .terminology
-                    .search_lab_tests(&query)
+                    .search_lab_tests(&query, 25)
                     .unwrap_or_default()
             };
             let drug_hits = if scope.as_deref() == Some("Labs") {
                 Vec::new()
             } else {
-                state.terminology.search_drugs(&query).unwrap_or_default()
+                state
+                    .terminology
+                    .search_drugs(&query, 25)
+                    .unwrap_or_default()
             };
             let services: Vec<_> = state
                 .services
