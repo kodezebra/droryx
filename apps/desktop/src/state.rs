@@ -345,6 +345,7 @@ pub struct State {
     pub svc_suggest_expanded: bool,
     pub svc_list_query: String,
     pub svc_list_limit: usize,
+    pub svc_jump_to_form: bool,
     pub svc_cost: String,
     pub svc_collect_before: bool,
     pub svc_requires_prescription: bool,
@@ -462,6 +463,7 @@ impl State {
             svc_suggest_expanded: false,
             svc_list_query: String::new(),
             svc_list_limit: 10,
+            svc_jump_to_form: false,
             terminology,
             dx_query: String::new(),
             dx_dept: None,
@@ -1862,6 +1864,7 @@ impl State {
         self.svc_stock.clear();
         self.svc_expiry.clear();
         self.show_svc_form = true;
+        self.svc_jump_to_form = true;
     }
 
     pub fn edit_service(&mut self, id: &str) {
@@ -1884,6 +1887,7 @@ impl State {
             .unwrap_or_default();
         self.svc_expiry = service.expiry_date.clone().unwrap_or_default();
         self.show_svc_form = true;
+        self.svc_jump_to_form = true;
     }
 
     pub fn save_service(&mut self) -> Result<()> {

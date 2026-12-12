@@ -42,6 +42,10 @@ impl Module for Services {
 
         if state.show_svc_form && owner {
             ui.add_space(10.0);
+            if state.svc_jump_to_form {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+                state.svc_jump_to_form = false;
+            }
             service_form(ui, state);
         }
 
@@ -100,18 +104,22 @@ impl Module for Services {
                     }
                     if owner {
                         let id = s.id.clone();
-                        ui.menu_button("⋯", |ui| {
-                            if ui.button("Edit").clicked() {
-                                state.edit_service(&id);
-                                ui.close();
+                        let edit_icon = Icon::named("settings-2").unwrap_or(Icon::SETTINGS);
+                        let ink = egui::Color32::from(theme::current(ui.ctx()).text);
+                        let resp = ui.add(
+                            egui::Button::image_and_text(edit_icon.image(18.0, ink), "Edit")
+                                .min_size(egui::vec2(0.0, 44.0)),
+                        );
+                        let clicked = resp.clicked();
+                        resp.on_hover_text(format!("Edit {}", s.name));
+                        if clicked {
+                            state.edit_service(&id);
+                        }
+                        if ui.button("Archive").clicked() {
+                            if let Err(e) = state.archive_service(&id) {
+                                state.notice = Some(e.to_string());
                             }
-                            if ui.button("Archive").clicked() {
-                                if let Err(e) = state.archive_service(&id) {
-                                    state.notice = Some(e.to_string());
-                                }
-                                ui.close();
-                            }
-                        });
+                        }
                     }
                 });
                 ui.indent(("service", &s.id), |ui| {
