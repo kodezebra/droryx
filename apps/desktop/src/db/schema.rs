@@ -388,4 +388,40 @@ pub const MIGRATIONS: &[Migration] = &[
                 ('staff-pharmacy', 'Pharmacy', 'pharmacy');
         "#,
     },
+    Migration {
+        version: 7,
+        name: "visit_diagnoses_and_line_icd10",
+        sql: r#"
+            -- Append-only diagnosis records; corrections are reversing rows.
+            CREATE TABLE IF NOT EXISTS visit_diagnoses (
+                id                      TEXT PRIMARY KEY,
+                visit_id                TEXT NOT NULL REFERENCES visits(id),
+                icd10_code              TEXT NOT NULL,
+                icd10_title_snapshot    TEXT NOT NULL,
+                clinician_term_snapshot TEXT NOT NULL,
+                is_primary              INTEGER NOT NULL DEFAULT 0,
+                recorded_at             TEXT NOT NULL,
+                recorded_by             TEXT NOT NULL,
+                reverses_id             TEXT REFERENCES visit_diagnoses(id),
+                origin                  TEXT NOT NULL DEFAULT 'local',
+                lamport                 INTEGER NOT NULL DEFAULT 0,
+                deleted_at              TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_visit_diagnoses_visit ON visit_diagnoses(visit_id);
+
+            -- Silently link billable visit lines to their diagnosis & ICD-10 snapshot.
+            ALTER TABLE visit_lines ADD COLUMN diagnosis_id TEXT;
+            ALTER TABLE visit_lines ADD COLUMN icd10_code_snapshot TEXT;
+            CREATE INDEX IF NOT EXISTS idx_lines_diagnosis ON visit_lines(diagnosis_id);
+        "#,
+    },
+    Migration {
+        version: 8,
+        name: "results_lab_snapshots",
+        sql: r#"
+            ALTER TABLE results ADD COLUMN test_code_snapshot TEXT;
+            ALTER TABLE results ADD COLUMN unit_snapshot TEXT;
+            ALTER TABLE results ADD COLUMN ref_range_snapshot TEXT;
+        "#,
+    },
 ];

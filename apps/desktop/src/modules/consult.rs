@@ -244,15 +244,102 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
     ui.add_space(SPACING_SM);
     components::card(ui, |ui| {
         ui.label(components::semibold("Diagnosis"));
-        components::caption(ui, "Type to search the checked-in ICD-10 list.");
+        components::caption(ui, "Search by clinical term or pick a department.");
+        let mut refresh_hits = false;
+        ui.horizontal_wrapped(|ui| {
+            let depts = [
+                "All",
+                "General",
+                "Cardiology",
+                "Endocrinology",
+                "Neurology",
+                "Orthopedics",
+                "Dermatology",
+            ];
+            for dept in depts {
+                let is_all = dept == "All";
+                let active = if is_all {
+                    state.dx_dept.is_none()
+                } else {
+                    state.dx_dept.as_deref() == Some(dept)
+                };
+                if chip_toggle(ui, dept, active) {
+                    state.dx_dept = if is_all { None } else { Some(dept.to_owned()) };
+                    refresh_hits = true;
+                }
+            }
+        });
+        ui.add_space(6.0);
         let width = ui.available_width();
-        components::search_field_sized(
+        let resp = components::search_field_sized(
             ui,
-            &mut state.diagnosis_query,
-            "Malaria / Typhoid…",
+            &mut state.dx_query,
+            "Sore throat, high BP, headache…",
             width,
-            38.0,
+            44.0,
         );
+        if resp.changed() || refresh_hits {
+            state.dx_hits = state
+                .terminology
+                .search_diagnoses(&state.dx_query, state.dx_dept.as_deref())
+                .unwrap_or_default();
+        }
+        ui.add_space(4.0);
+        if state.dx_hits.is_empty() {
+            components::caption(ui, "No matching diagnosis.");
+        }
+        for hit in state.dx_hits.iter().take(6).cloned() {
+            let selected = state
+                .dx_selected
+                .as_ref()
+                .is_some_and(|s| s.code == hit.code);
+            if chip_toggle(ui, &hit.title, selected) {
+                state.dx_bundles = state
+                    .terminology
+                    .get_bundles_for_code(&hit.code)
+                    .unwrap_or_default();
+                state.dx_selected = Some(hit);
+            }
+        }
+        if let Some(synonyms) = state
+            .dx_selected
+            .as_ref()
+            .map(|dx| dx.synonyms.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            components::caption(ui, &format!("Also known as: {synonyms}"));
+        }
+        if !state.dx_bundles.is_empty() {
+            ui.add_space(6.0);
+            components::caption(ui, "Suggested order bundles:");
+            let bundles = state.dx_bundles.clone();
+            for bundle in bundles {
+                let contents = bundle
+                    .items
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{} · {} ×{}",
+                            item.item_kind, item.catalog_ref, item.default_qty
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let tip = if contents.is_empty() {
+                    bundle.icd10_code.clone()
+                } else {
+                    format!("{}\n{}", bundle.icd10_code, contents)
+                };
+                let button = ui.add_sized(
+                    [ui.available_width(), 44.0],
+                    egui::Button::new(&bundle.label),
+                );
+                let button = button.on_hover_text(tip);
+                if button.clicked() {
+                    state.apply_diagnosis_bundle(&bundle);
+                }
+            }
+        }
         let query = state.diagnosis_query.trim().to_lowercase();
         if !query.is_empty() {
             let matches: Vec<_> = ICD10
