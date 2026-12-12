@@ -371,10 +371,13 @@ pub const MIGRATIONS: &[Migration] = &[
             UPDATE visit_lines
                SET service_id = (SELECT id FROM services s WHERE s.name = visit_lines.name)
              WHERE service_id IS NULL;
+            -- COALESCE matters: most lines (labs, consults, anything ordered
+            -- before medication requests existed) have no row to copy from,
+            -- and a NULL here would trip the NOT NULL on the new column.
             UPDATE visit_lines
-               SET quantity_prescribed = (SELECT mr.quantity_prescribed
+               SET quantity_prescribed = COALESCE((SELECT mr.quantity_prescribed
                                             FROM medication_requests mr
-                                           WHERE mr.line_id = visit_lines.id LIMIT 1)
+                                           WHERE mr.line_id = visit_lines.id LIMIT 1), 0)
              WHERE quantity_prescribed = 0;
             UPDATE visit_lines
                SET quantity_given = quantity_prescribed

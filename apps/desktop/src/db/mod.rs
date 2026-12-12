@@ -320,6 +320,7 @@ pub fn lines(conn: &Connection, visit_id: &str) -> Result<Vec<Line>> {
         .map_err(Into::into)
 }
 
+#[cfg(test)]
 pub fn add_line(
     conn: &Connection,
     visit_id: &str,
@@ -330,7 +331,7 @@ pub fn add_line(
     add_line_full(conn, visit_id, service, prescriber, source, "", "", 0)
 }
 
-/// [`add_line`] with the order snapshot carried onto the row: the catalog id,
+/// `add_line` with the order snapshot carried onto the row: the catalog id,
 /// the dose/instructions the doctor typed, and how much was prescribed. The
 /// snapshot is what the Pharmacy screen reads later, so catalog edits made
 /// afterwards never change what was ordered.
@@ -872,6 +873,68 @@ mod tests {
             lines(conn, &visit_id).expect("lines")[0].status(),
             "On account"
         );
+    }
+
+    #[test]
+    fn migration_5_applies_to_a_populated_v4_database() {
+        // Regression: the v5 backfill copied quantity_prescribed from a
+        // subquery that is NULL for every line without a medication request
+        // (labs, consults, pre-projection rows). On a real database that
+        // tripped the new NOT NULL column; empty test databases never saw it.
+        let path =
+            std::env::temp_dir().join(format!("clinic-mig5-{}-{}.db", std::process::id(), now()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = Store::open(&path).expect("open");
+        store.migrate(&MIGRATIONS[..4]).expect("migrations 1-4");
+        let conn = store.conn();
+        let patient = create_patient(conn, "Old Visit", "", None, "", "").expect("patient");
+        let visit = create_visit(conn, &patient.id, "doctor", "Mary").expect("visit");
+        // A lab line (no medication request behind it) and a delivered one.
+        conn.execute(
+            "INSERT INTO visit_lines (id, visit_id, kind, name, price_minor) \
+             VALUES ('line-lab', ?1, 'lab', 'Malaria test', 2000)",
+            params![visit.id],
+        )
+        .expect("lab line");
+        conn.execute(
+            "INSERT INTO visit_lines (id, visit_id, kind, name, price_minor, delivered_at) \
+             VALUES ('line-consult', ?1, 'consultation', 'Consultation', 0, ?2)",
+            params![visit.id, now()],
+        )
+        .expect("consult line");
+        let _ = conn;
+
+        store
+            .migrate(MIGRATIONS)
+            .expect("migration 5 on populated db");
+
+        let conn = store.conn();
+        let rows: Vec<(String, i64, i64, Option<String>)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, quantity_prescribed, quantity_given, service_id \
+                       FROM visit_lines ORDER BY id",
+                )
+                .expect("prepare");
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .expect("query");
+            mapped.collect::<rusqlite::Result<Vec<_>>>().expect("rows")
+        };
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "line-consult".to_owned(),
+                    0,
+                    0,
+                    Some("svc-consult".to_owned())
+                ),
+                ("line-lab".to_owned(), 0, 0, Some("svc-malaria".to_owned())),
+            ],
+            "backfill leaves 0 where there was nothing to copy, and links services by name"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

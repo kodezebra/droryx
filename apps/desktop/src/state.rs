@@ -405,7 +405,6 @@ pub struct State {
     pub lab_result_flag: String,
     pub draft_id: Option<String>,
     pub committed_orders: Vec<String>,
-    pub medication_requests: Vec<crate::db::fhir::MedicationRequest>,
     /// Quantity to give, keyed by line id. Plain strings like every other
     /// draft in this form-driven app; parsed only when "Give medicine" is hit.
     pub give_drafts: std::collections::HashMap<String, String>,
@@ -481,7 +480,6 @@ impl State {
             lab_result_flag: String::new(),
             draft_id: None,
             committed_orders: Vec::new(),
-            medication_requests: Vec::new(),
             give_drafts: std::collections::HashMap::new(),
         };
         state.refresh()?;
@@ -535,10 +533,6 @@ impl State {
             Some(encounter) => db::fhir::service_requests(conn, &encounter.id)?,
             None => Vec::new(),
         };
-        self.medication_requests = match &encounter {
-            Some(encounter) => db::fhir::medication_requests(conn, &encounter.id)?,
-            None => Vec::new(),
-        };
         let patient_id = self
             .pinned_patient
             .as_ref()
@@ -569,7 +563,6 @@ impl State {
         self.pinned_patient = None;
         self.lines.clear();
         self.lab_requests.clear();
-        self.medication_requests.clear();
         self.give_drafts.clear();
         self.abnormal_result = None;
         self.selected.clear();
@@ -597,7 +590,6 @@ impl State {
         self.lab_result_value.clear();
         self.lab_result_unit.clear();
         self.lab_result_flag.clear();
-        self.medication_requests.clear();
         self.give_drafts.clear();
         self.clear_consult_form();
         self.refresh()
@@ -1453,19 +1445,6 @@ impl State {
             .and_then(|id| self.services.iter().find(|s| s.id == id))
     }
 
-    /// The medication request behind a drug line, by its wired `line_id`
-    /// first and by drug name as a fallback for older rows.
-    pub fn line_medication(&self, line: &Line) -> Option<&crate::db::fhir::MedicationRequest> {
-        self.medication_requests
-            .iter()
-            .find(|med| med.line_id.as_deref() == Some(line.id.as_str()))
-            .or_else(|| {
-                self.medication_requests
-                    .iter()
-                    .find(|med| med.line_id.is_none() && med.drug_name == line.name)
-            })
-    }
-
     /// Give medicine for one drug line. The quantity comes from the row's
     /// give draft, or defaults to everything still left. Part giving stays
     /// open as "Part given · N left"; giving never creates a prescription.
@@ -1668,6 +1647,7 @@ impl State {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn deliver(&mut self, line_id: &str) -> Result<()> {
         db::mark_delivered(self.store.conn(), line_id, &self.staff)?;
         self.refresh()?;
