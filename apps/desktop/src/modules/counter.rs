@@ -59,7 +59,13 @@ impl Module for Counter {
                         .clicked()
                     {
                         state.select_all_to_pay();
+                        if state.tender.trim().is_empty() {
+                            state.tender = state.amount_due().to_string();
+                        }
                         state.handover_block = false;
+                        if let Err(e) = state.take_payment() {
+                            state.notice = Some(e.to_string());
+                        }
                     }
                     if ui
                         .add_sized([210.0, 44.0], egui::Button::new("Treat now, pay later"))

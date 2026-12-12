@@ -171,13 +171,18 @@ pub fn visits(conn: &Connection, since: i64, limit: i64) -> Result<Vec<Visit>> {
         .map_err(Into::into)
 }
 
-pub fn set_visit_status(conn: &Connection, id: &str, status: &str) -> Result<()> {
-    let closed = matches!(status, "done" | "void");
-    conn.execute(
-        "UPDATE visits SET status = ?2, closed_at = CASE WHEN ?3 THEN ?4 ELSE closed_at END WHERE id = ?1",
-        params![id, status, closed, if closed { now() } else { 0 }],
+/// Every visit still open, regardless of age. The 7-day window is for Today;
+/// a test ordered last week is still work the Lab must see.
+pub fn open_visit_ids(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT v.id, COALESCE(p.full_name, '')
+           FROM visits v LEFT JOIN patients p ON p.id = v.patient_id
+          WHERE v.deleted_at IS NULL AND v.status != 'done'
+          ORDER BY v.queue_no",
     )?;
-    Ok(())
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
 }
 
 pub fn services(conn: &Connection) -> Result<Vec<Service>> {

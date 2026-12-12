@@ -93,17 +93,14 @@ fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
         (
             "All".to_owned(),
             Icon::named("layout-dashboard").unwrap_or(Icon::DASHBOARD),
-            "F1",
         ),
         (
             "Labs".to_owned(),
             Icon::named("microscope").unwrap_or(Icon::BOXES),
-            "F4",
         ),
         (
             "Meds".to_owned(),
             Icon::named("pill").unwrap_or(Icon::PACKAGE),
-            "F5",
         ),
     ];
     if let Some(next) = underline_tabs(ui, egui::Id::new("chart_reference"), &tabs, state.chart_tab)

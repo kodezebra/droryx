@@ -88,10 +88,7 @@ impl Module for Lab {
                                             state.notice = Some(e.to_string());
                                         }
                                     }
-                                    state.lab_result_line = Some(line.id.clone());
-                                    state.lab_result_value.clear();
-                                    state.lab_result_unit = crate::state::unit_hint(&line.name);
-                                    state.lab_result_flag.clear();
+                                    state.focus_lab_result(&line);
                                 }
                             }
                             Some("completed") => {
