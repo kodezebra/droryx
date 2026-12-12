@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS lab_tests_hot (
     unit        TEXT,
     ref_range   TEXT,
     quick_picks TEXT,
-    usage_rank  INTEGER NOT NULL DEFAULT 1000
+    usage_rank  INTEGER NOT NULL DEFAULT 1000,
+    catalog_ref TEXT        -- maps to a local Service.id for ordering
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS lab_tests_hot_fts USING fts5(
@@ -76,12 +77,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS lab_tests_hot_fts USING fts5(
     columnsize=0
 );
 
-INSERT OR IGNORE INTO lab_tests_hot (code, name, synonyms, category, unit, ref_range, quick_picks, usage_rank) VALUES
-    ('58410-2', 'Complete Blood Count (CBC)', 'CBC, FBC, blood count, Hb, platelets', 'Hematology', 'g/dL', '12.0-16.0', NULL, 1),
-    ('32700-7', 'Malaria Smear', 'malaria, thick film, thin film, RDT', 'Microbiology', NULL, 'Negative', 'Negative,Positive', 2),
-    ('24356-8', 'Urinalysis (UA)', 'UA, urine routine, dipstick, UTI', 'Chemistry', NULL, 'Normal', 'Normal,Abnormal', 3),
-    ('2345-7',  'Blood Glucose (Random)', 'RBS, blood sugar, glucose', 'Chemistry', 'mg/dL', '70-140', NULL, 4),
-    ('1920-8',  'Liver Function (AST)', 'AST, SGOT, LFT', 'Chemistry', 'U/L', '10-40', NULL, 5);
+INSERT OR IGNORE INTO lab_tests_hot (code, name, synonyms, category, unit, ref_range, quick_picks, usage_rank, catalog_ref) VALUES
+    ('58410-2', 'Complete Blood Count (CBC)', 'CBC, FBC, blood count, Hb, platelets', 'Hematology', 'g/dL', '12.0-16.0', NULL, 1, 'svc-cbc'),
+    ('32700-7', 'Malaria Smear', 'malaria, thick film, thin film, RDT', 'Microbiology', NULL, 'Negative', 'Negative,Positive', 2, 'svc-malaria'),
+    ('24356-8', 'Urinalysis (UA)', 'UA, urine routine, dipstick, UTI', 'Chemistry', NULL, 'Normal', 'Normal,Abnormal', 3, NULL),
+    ('2345-7',  'Blood Glucose (Random)', 'RBS, blood sugar, glucose', 'Chemistry', 'mg/dL', '70-140', NULL, 4, NULL),
+    ('1920-8',  'Liver Function (AST)', 'AST, SGOT, LFT', 'Chemistry', 'U/L', '10-40', NULL, 5, NULL);
 
 INSERT INTO lab_tests_hot_fts(lab_tests_hot_fts) VALUES('rebuild');
 
