@@ -404,6 +404,11 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                     .search_lab_tests(&query)
                     .unwrap_or_default()
             };
+            let drug_hits = if scope.as_deref() == Some("Labs") {
+                Vec::new()
+            } else {
+                state.terminology.search_drugs(&query).unwrap_or_default()
+            };
             let services: Vec<_> = state
                 .services
                 .iter()
@@ -414,6 +419,11 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 .filter(|svc| svc.name.to_lowercase().contains(&query))
                 .filter(|svc| {
                     !lab_hits
+                        .iter()
+                        .any(|h| h.catalog_ref.as_deref() == Some(svc.id.as_str()))
+                })
+                .filter(|svc| {
+                    !drug_hits
                         .iter()
                         .any(|h| h.catalog_ref.as_deref() == Some(svc.id.as_str()))
                 })
@@ -468,6 +478,62 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                         }
                     }
                 }
+                let drug_cap = if scope.as_deref() == Some("Rx") { 6 } else { 3 };
+                for hit in drug_hits.iter().take(drug_cap) {
+                    let label = match &hit.strength {
+                        Some(strength) => format!("+ {} {}", hit.name, strength),
+                        None => format!("+ {}", hit.name),
+                    };
+                    let resp = ui.button(label);
+                    let clicked = resp.clicked();
+                    if !hit.synonyms.is_empty() {
+                        resp.on_hover_text(&hit.synonyms);
+                    }
+                    shown += 1;
+                    if clicked {
+                        let svc_id = hit
+                            .catalog_ref
+                            .clone()
+                            .filter(|id| state.services.iter().any(|svc| &svc.id == id))
+                            .or_else(|| {
+                                state
+                                    .services
+                                    .iter()
+                                    .find(|svc| {
+                                        svc.kind == "drug"
+                                            && (svc.name.eq_ignore_ascii_case(&hit.name)
+                                                || hit
+                                                    .name
+                                                    .to_lowercase()
+                                                    .contains(&svc.name.to_lowercase()))
+                                    })
+                                    .map(|svc| svc.id.clone())
+                            });
+                        match svc_id {
+                            Some(id) => {
+                                if let Err(e) = state.add_order(&id) {
+                                    state.notice = Some(e.to_string());
+                                } else if let Some(draft) = state.order_drafts.last_mut() {
+                                    if let Some(dose) = &hit.default_dose {
+                                        draft.dose = dose.clone();
+                                    }
+                                    if let Some(freq) = &hit.default_freq {
+                                        draft.frequency = freq.clone();
+                                    }
+                                    if let Some(days) = hit.default_days {
+                                        draft.days = days;
+                                    }
+                                }
+                            }
+                            None => {
+                                state.notice = Some(format!(
+                                    "No local service mapped for {} · add it in Services",
+                                    hit.name
+                                ))
+                            }
+                        }
+                    }
+                }
                 for service in services.iter().take(6usize.saturating_sub(shown)) {
                     // No price on the doctor's screen — ever.
                     if ui.button(format!("+ {}", service.name)).clicked() {
@@ -477,6 +543,50 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                     }
                 }
             });
+            let mut unmapped: Vec<String> = Vec::new();
+            let lab_cap = if scope.as_deref() == Some("Labs") {
+                6
+            } else {
+                3
+            };
+            for hit in lab_hits.iter().take(lab_cap) {
+                let mapped = hit
+                    .catalog_ref
+                    .as_ref()
+                    .is_some_and(|id| state.services.iter().any(|svc| &svc.id == id))
+                    || state.services.iter().any(|svc| {
+                        svc.kind == "lab"
+                            && (svc.name.eq_ignore_ascii_case(&hit.name)
+                                || hit.name.to_lowercase().contains(&svc.name.to_lowercase()))
+                    });
+                if !mapped {
+                    unmapped.push(hit.name.clone());
+                }
+            }
+            let drug_cap = if scope.as_deref() == Some("Rx") { 6 } else { 3 };
+            for hit in drug_hits.iter().take(drug_cap) {
+                let mapped = hit
+                    .catalog_ref
+                    .as_ref()
+                    .is_some_and(|id| state.services.iter().any(|svc| &svc.id == id))
+                    || state.services.iter().any(|svc| {
+                        svc.kind == "drug"
+                            && (svc.name.eq_ignore_ascii_case(&hit.name)
+                                || hit.name.to_lowercase().contains(&svc.name.to_lowercase()))
+                    });
+                if !mapped {
+                    unmapped.push(hit.name.clone());
+                }
+            }
+            if !unmapped.is_empty() {
+                components::caption(
+                    ui,
+                    &format!(
+                        "Not in your catalog yet: {} · add them in Services & fees",
+                        unmapped.join(", ")
+                    ),
+                );
+            }
         }
         if state.order_drafts.is_empty() {
             components::empty_state(ui, "No orders", "Search above to add tests or medicine.");
