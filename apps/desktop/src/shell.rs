@@ -178,9 +178,16 @@ impl ClinicShell {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active) {
-                        module.draw(ui, &mut self.state);
-                    }
+                    // Inset the center content so screens never sit flush
+                    // against the panel edges.
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.md as i8))
+                        .show(ui, |ui| {
+                            if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active)
+                            {
+                                module.draw(ui, &mut self.state);
+                            }
+                        });
                 });
         });
     }

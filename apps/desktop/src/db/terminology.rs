@@ -172,13 +172,13 @@ impl TerminologyStore {
     }
 
     /// Search lab tests by name/synonym (FTS5 prefix). Empty query: top by usage_rank.
-    pub fn search_lab_tests(&self, query: &str) -> Result<Vec<LabTestHit>> {
+    pub fn search_lab_tests(&self, query: &str, limit: usize) -> Result<Vec<LabTestHit>> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             let mut stmt = self.hot_conn.prepare(
-                "SELECT code, name, synonyms, unit, ref_range, quick_picks, catalog_ref FROM lab_tests_hot ORDER BY usage_rank ASC LIMIT 25")?;
+                "SELECT code, name, synonyms, unit, ref_range, quick_picks, catalog_ref FROM lab_tests_hot ORDER BY usage_rank ASC LIMIT ?1")?;
             return Ok(stmt
-                .query_map([], map_lab_hit)?
+                .query_map(params![limit as i64], map_lab_hit)?
                 .collect::<rusqlite::Result<Vec<_>>>()?);
         }
         let fts = build_fts_prefix_query(trimmed);
@@ -187,7 +187,7 @@ impl TerminologyStore {
             "lab_tests_hot",
             "lab_tests_hot_fts",
             &fts,
-            25,
+            limit,
         )?;
         if hits.len() < 5 {
             if let Some(cold) = &self.cold_conn {
@@ -206,17 +206,17 @@ impl TerminologyStore {
     }
 
     /// Search the formulary by drug name/synonym (FTS5 prefix). Empty query: top by usage_rank.
-    pub fn search_drugs(&self, query: &str) -> Result<Vec<DrugHit>> {
+    pub fn search_drugs(&self, query: &str, limit: usize) -> Result<Vec<DrugHit>> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             let mut stmt = self.hot_conn.prepare(
-                "SELECT code, name, synonyms, strength, default_dose, default_freq, default_days, catalog_ref FROM drugs_hot ORDER BY usage_rank ASC LIMIT 25")?;
+                "SELECT code, name, synonyms, strength, default_dose, default_freq, default_days, catalog_ref FROM drugs_hot ORDER BY usage_rank ASC LIMIT ?1")?;
             return Ok(stmt
-                .query_map([], map_drug_hit)?
+                .query_map(params![limit as i64], map_drug_hit)?
                 .collect::<rusqlite::Result<Vec<_>>>()?);
         }
         let fts = build_fts_prefix_query(trimmed);
-        let mut hits = query_drug_fts(&self.hot_conn, "drugs_hot", "drugs_hot_fts", &fts, 25)?;
+        let mut hits = query_drug_fts(&self.hot_conn, "drugs_hot", "drugs_hot_fts", &fts, limit)?;
         if hits.len() < 5 {
             if let Some(cold) = &self.cold_conn {
                 if let Ok(extra) = query_drug_fts(cold, "drugs_cold", "drugs_cold_fts", &fts, 20) {
@@ -389,4 +389,20 @@ fn build_fts_prefix_query(input: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lab_and_drug_search_respect_limit_and_synonyms() {
+        let store = TerminologyStore::open_in_memory_seeded().expect("seeded");
+        assert_eq!(store.search_lab_tests("", 2).expect("labs").len(), 2);
+        assert_eq!(store.search_drugs("", 3).expect("drugs").len(), 3);
+        let hits = store.search_drugs("panadol", 25).expect("search");
+        assert!(hits.iter().any(|h| h.name == "Paracetamol"));
+        let hits = store.search_lab_tests("cbc", 25).expect("search");
+        assert!(hits.iter().any(|h| h.code == "58410-2"));
+    }
 }

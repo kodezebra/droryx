@@ -337,6 +337,15 @@ pub struct State {
     pub svc_name: String,
     pub svc_kind: String,
     pub svc_price: String,
+    pub svc_no_charge: bool,
+    pub svc_suggest: Option<String>,
+    pub svc_suggest_query: String,
+    pub svc_suggest_scope: Option<String>,
+    pub svc_suggest_limit: usize,
+    pub svc_suggest_expanded: bool,
+    pub svc_list_query: String,
+    pub svc_list_limit: usize,
+    pub svc_jump_to_form: bool,
     pub svc_cost: String,
     pub svc_collect_before: bool,
     pub svc_requires_prescription: bool,
@@ -446,6 +455,15 @@ impl State {
             svc_name: String::new(),
             svc_kind: "service".to_owned(),
             svc_price: String::new(),
+            svc_no_charge: false,
+            svc_suggest: None,
+            svc_suggest_query: String::new(),
+            svc_suggest_scope: None,
+            svc_suggest_limit: 10,
+            svc_suggest_expanded: false,
+            svc_list_query: String::new(),
+            svc_list_limit: 10,
+            svc_jump_to_form: false,
             terminology,
             dx_query: String::new(),
             dx_dept: None,
@@ -1083,6 +1101,7 @@ impl State {
     pub fn close_service_form(&mut self) {
         self.show_svc_form = false;
         self.svc_edit_id = None;
+        self.svc_suggest = None;
     }
 
     pub fn toggle_new_patient(&mut self) {
@@ -1837,12 +1856,15 @@ impl State {
         self.svc_name.clear();
         self.svc_kind = "service".to_owned();
         self.svc_price.clear();
+        self.svc_no_charge = false;
+        self.svc_suggest = None;
         self.svc_cost.clear();
         self.svc_collect_before = false;
         self.svc_requires_prescription = false;
         self.svc_stock.clear();
         self.svc_expiry.clear();
         self.show_svc_form = true;
+        self.svc_jump_to_form = true;
     }
 
     pub fn edit_service(&mut self, id: &str) {
@@ -1854,6 +1876,8 @@ impl State {
         self.svc_kind = service.kind;
         // Symbol-free so the owner can see and edit the plain number.
         self.svc_price = plain_amount(service.price_minor, self.currency);
+        self.svc_no_charge = service.price_minor == 0;
+        self.svc_suggest = None;
         self.svc_cost = plain_amount(service.cost_minor, self.currency);
         self.svc_collect_before = service.collect_before;
         self.svc_requires_prescription = service.requires_prescription;
@@ -1863,6 +1887,7 @@ impl State {
             .unwrap_or_default();
         self.svc_expiry = service.expiry_date.clone().unwrap_or_default();
         self.show_svc_form = true;
+        self.svc_jump_to_form = true;
     }
 
     pub fn save_service(&mut self) -> Result<()> {
@@ -1870,9 +1895,17 @@ impl State {
             self.notice = Some("Enter a service name".to_owned());
             return Ok(());
         }
-        let price = Money::parse(self.svc_price.trim(), self.currency)
-            .map(|m| m.minor())
-            .unwrap_or(0);
+        if !self.svc_no_charge && self.svc_price.trim().is_empty() {
+            self.notice = Some("Enter a price, or mark it No charge".to_owned());
+            return Ok(());
+        }
+        let price = if self.svc_no_charge {
+            0
+        } else {
+            Money::parse(self.svc_price.trim(), self.currency)
+                .map(|m| m.minor())
+                .unwrap_or(0)
+        };
         let cost = Money::parse(self.svc_cost.trim(), self.currency)
             .map(|m| m.minor())
             .unwrap_or(0);
@@ -1902,6 +1935,7 @@ impl State {
         };
         db::save_service(self.store.conn(), &service)?;
         self.show_svc_form = false;
+        self.svc_suggest = None;
         self.refresh()?;
         self.notice = Some("Service saved".to_owned());
         Ok(())
@@ -1972,6 +2006,31 @@ mod tests {
     use crate::settings::Settings;
     use rusqlite::params;
     use storage::Store;
+
+    #[test]
+    fn quick_added_service_requires_a_price_unless_marked_no_charge() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        state.svc_name = "Paracetamol".to_owned();
+        state.svc_kind = "drug".to_owned();
+        let before = state.services.len();
+        state.save_service().expect("save");
+        assert_eq!(
+            state.services.len(),
+            before,
+            "blank price without No charge must not save"
+        );
+        state.svc_no_charge = true;
+        state.save_service().expect("save");
+        let saved = state
+            .services
+            .iter()
+            .find(|s| s.name == "Paracetamol")
+            .expect("saved");
+        assert_eq!(saved.price_minor, 0);
+        assert_eq!(saved.kind, "drug");
+    }
 
     #[test]
     fn triage_saves_vitals_and_routes_the_patient() {
