@@ -404,6 +404,11 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                     .search_lab_tests(&query)
                     .unwrap_or_default()
             };
+            let drug_hits = if scope.as_deref() == Some("Labs") {
+                Vec::new()
+            } else {
+                state.terminology.search_drugs(&query).unwrap_or_default()
+            };
             let services: Vec<_> = state
                 .services
                 .iter()
@@ -414,6 +419,11 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 .filter(|svc| svc.name.to_lowercase().contains(&query))
                 .filter(|svc| {
                     !lab_hits
+                        .iter()
+                        .any(|h| h.catalog_ref.as_deref() == Some(svc.id.as_str()))
+                })
+                .filter(|svc| {
+                    !drug_hits
                         .iter()
                         .any(|h| h.catalog_ref.as_deref() == Some(svc.id.as_str()))
                 })
@@ -457,6 +467,62 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                             Some(id) => {
                                 if let Err(e) = state.add_order(&id) {
                                     state.notice = Some(e.to_string());
+                                }
+                            }
+                            None => {
+                                state.notice = Some(format!(
+                                    "No local service mapped for {} · add it in Services",
+                                    hit.name
+                                ))
+                            }
+                        }
+                    }
+                }
+                let drug_cap = if scope.as_deref() == Some("Rx") { 6 } else { 3 };
+                for hit in drug_hits.iter().take(drug_cap) {
+                    let label = match &hit.strength {
+                        Some(strength) => format!("+ {} {}", hit.name, strength),
+                        None => format!("+ {}", hit.name),
+                    };
+                    let resp = ui.button(label);
+                    let clicked = resp.clicked();
+                    if !hit.synonyms.is_empty() {
+                        resp.on_hover_text(&hit.synonyms);
+                    }
+                    shown += 1;
+                    if clicked {
+                        let svc_id = hit
+                            .catalog_ref
+                            .clone()
+                            .filter(|id| state.services.iter().any(|svc| &svc.id == id))
+                            .or_else(|| {
+                                state
+                                    .services
+                                    .iter()
+                                    .find(|svc| {
+                                        svc.kind == "drug"
+                                            && (svc.name.eq_ignore_ascii_case(&hit.name)
+                                                || hit
+                                                    .name
+                                                    .to_lowercase()
+                                                    .contains(&svc.name.to_lowercase()))
+                                    })
+                                    .map(|svc| svc.id.clone())
+                            });
+                        match svc_id {
+                            Some(id) => {
+                                if let Err(e) = state.add_order(&id) {
+                                    state.notice = Some(e.to_string());
+                                } else if let Some(draft) = state.order_drafts.last_mut() {
+                                    if let Some(dose) = &hit.default_dose {
+                                        draft.dose = dose.clone();
+                                    }
+                                    if let Some(freq) = &hit.default_freq {
+                                        draft.frequency = freq.clone();
+                                    }
+                                    if let Some(days) = hit.default_days {
+                                        draft.days = days;
+                                    }
                                 }
                             }
                             None => {

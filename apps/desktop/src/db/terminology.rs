@@ -36,6 +36,18 @@ pub struct LabTestHit {
     pub catalog_ref: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct DrugHit {
+    pub code: String,
+    pub name: String,
+    pub synonyms: String,
+    pub strength: Option<String>,
+    pub default_dose: Option<String>,
+    pub default_freq: Option<String>,
+    pub default_days: Option<i64>,
+    pub catalog_ref: Option<String>,
+}
+
 /// Read-only terminology store with a boot-time top-50 in-memory cache,
 /// hot-tier FTS5 search, and optional cold-tier fallback.
 pub struct TerminologyStore {
@@ -193,6 +205,32 @@ impl TerminologyStore {
         Ok(hits)
     }
 
+    /// Search the formulary by drug name/synonym (FTS5 prefix). Empty query: top by usage_rank.
+    pub fn search_drugs(&self, query: &str) -> Result<Vec<DrugHit>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            let mut stmt = self.hot_conn.prepare(
+                "SELECT code, name, synonyms, strength, default_dose, default_freq, default_days, catalog_ref FROM drugs_hot ORDER BY usage_rank ASC LIMIT 25")?;
+            return Ok(stmt
+                .query_map([], map_drug_hit)?
+                .collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        let fts = build_fts_prefix_query(trimmed);
+        let mut hits = query_drug_fts(&self.hot_conn, "drugs_hot", "drugs_hot_fts", &fts, 25)?;
+        if hits.len() < 5 {
+            if let Some(cold) = &self.cold_conn {
+                if let Ok(extra) = query_drug_fts(cold, "drugs_cold", "drugs_cold_fts", &fts, 20) {
+                    for item in extra {
+                        if !hits.iter().any(|h| h.code == item.code) {
+                            hits.push(item);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(hits)
+    }
+
     /// Look up a lab test template by LOINC code or FTS5 name/synonym match.
     pub fn find_lab_template(&self, name_or_code: &str) -> Option<LabTestHit> {
         let trimmed = name_or_code.trim();
@@ -306,6 +344,35 @@ fn query_lab_fts(
     let mut stmt = conn.prepare(&sql)?;
     Ok(stmt
         .query_map(params![fts_query, limit as i64], map_lab_hit)?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn map_drug_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<DrugHit> {
+    Ok(DrugHit {
+        code: row.get(0)?,
+        name: row.get(1)?,
+        synonyms: row.get(2)?,
+        strength: row.get(3)?,
+        default_dose: row.get(4)?,
+        default_freq: row.get(5)?,
+        default_days: row.get(6)?,
+        catalog_ref: row.get(7)?,
+    })
+}
+
+fn query_drug_fts(
+    conn: &Connection,
+    table: &str,
+    fts_table: &str,
+    fts_query: &str,
+    limit: usize,
+) -> Result<Vec<DrugHit>> {
+    let sql = format!(
+        "SELECT t.code, t.name, t.synonyms, t.strength, t.default_dose, t.default_freq, t.default_days, t.catalog_ref FROM {fts_table} f JOIN {table} t ON t.rowid = f.rowid WHERE {fts_table} MATCH ?1 ORDER BY t.usage_rank ASC LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    Ok(stmt
+        .query_map(params![fts_query, limit as i64], map_drug_hit)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 

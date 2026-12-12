@@ -86,6 +86,33 @@ INSERT OR IGNORE INTO lab_tests_hot (code, name, synonyms, category, unit, ref_r
 
 INSERT INTO lab_tests_hot_fts(lab_tests_hot_fts) VALUES('rebuild');
 
+-- Read-only formulary (drugs_hot): synonyms + editable dose defaults, mapped to local services
+CREATE TABLE IF NOT EXISTS drugs_hot (
+    code         TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    synonyms     TEXT NOT NULL DEFAULT '',
+    strength     TEXT,
+    default_dose TEXT,
+    default_freq TEXT,
+    default_days INTEGER,
+    catalog_ref  TEXT,
+    usage_rank   INTEGER NOT NULL DEFAULT 1000
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS drugs_hot_fts USING fts5(
+    name, synonyms, content='drugs_hot', content_rowid='rowid', detail=column, columnsize=0
+);
+
+INSERT OR IGNORE INTO drugs_hot (code, name, synonyms, strength, default_dose, default_freq, default_days, catalog_ref, usage_rank) VALUES
+    ('DRG-ART', 'Artemether', 'coartem, artemether-lumefantrine, malaria medicine', '20mg/120mg', '1 tab', 'BD', 3, 'svc-artemether', 1),
+    ('DRG-PAR', 'Paracetamol', 'panadol, acetaminophen, fever, pain', '500mg', '1 tab', 'TDS', 3, NULL, 2),
+    ('DRG-AMX', 'Amoxicillin', 'amoxil, antibiotic', '500mg', '1 cap', 'TDS', 5, NULL, 3),
+    ('DRG-IBU', 'Ibuprofen', 'brufen, pain, inflammation', '400mg', '1 tab', 'TDS', 3, NULL, 4),
+    ('DRG-MET', 'Metformin', 'glucophage, diabetes', '500mg', '1 tab', 'BD', 30, NULL, 5),
+    ('DRG-ORS', 'Oral Rehydration Salts', 'ors, rehydration, diarrhea', 'sachet', '1 sachet', 'BD', 2, NULL, 6);
+
+INSERT INTO drugs_hot_fts(drugs_hot_fts) VALUES('rebuild');
+
 -- Example pre-linked order bundles
 -- [PLACEHOLDER: replace catalog_ref with clinic-specific catalog IDs]
 INSERT OR IGNORE INTO order_bundles (id, icd10_code, label) VALUES
