@@ -1,4 +1,4 @@
-use crate::db::fhir::Encounter;
+use crate::db::fhir::{Encounter, Observation, ServiceRequest};
 use crate::db::{self, Line, Patient, Service, Visit};
 use crate::settings::Settings;
 use anyhow::Result;
@@ -51,6 +51,164 @@ pub struct OrderDraft {
     pub frequency: String,
     pub days: i64,
     pub quantity: i64,
+}
+
+/// The uncommitted consultation, encoded into `consult_drafts.payload_json`.
+/// It is a private, escaped line format rather than JSON so the app keeps its
+/// dependency set unchanged and the stored blob stays trivially inspectable.
+struct ConsultPayload {
+    complaint: String,
+    plan: String,
+    bp: String,
+    pulse: String,
+    temperature: String,
+    symptoms: Vec<String>,
+    diagnoses: Vec<(String, String)>,
+    orders: Vec<OrderDraft>,
+    committed: Vec<String>,
+}
+
+fn escape_field(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+}
+
+fn unescape_field(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('\\') => out.push('\\'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn encode_consult(payload: &ConsultPayload) -> String {
+    let mut rows = Vec::new();
+    for (key, value) in [
+        ("complaint", &payload.complaint),
+        ("plan", &payload.plan),
+        ("bp", &payload.bp),
+        ("pulse", &payload.pulse),
+        ("temperature", &payload.temperature),
+    ] {
+        rows.push(format!("{key}\t{}", escape_field(value)));
+    }
+    for symptom in &payload.symptoms {
+        rows.push(format!("symptom\t{}", escape_field(symptom)));
+    }
+    for (code, description) in &payload.diagnoses {
+        rows.push(format!(
+            "diagnosis\t{}\t{}",
+            escape_field(code),
+            escape_field(description)
+        ));
+    }
+    for order in &payload.orders {
+        rows.push(format!(
+            "order\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            escape_field(&order.service_id),
+            escape_field(&order.name),
+            escape_field(&order.kind),
+            escape_field(&order.dose),
+            escape_field(&order.frequency),
+            order.days,
+            order.quantity
+        ));
+    }
+    for service_id in &payload.committed {
+        rows.push(format!("committed\t{}", escape_field(service_id)));
+    }
+    rows.join("\n")
+}
+
+fn decode_consult(payload: &str) -> ConsultPayload {
+    let mut out = ConsultPayload {
+        complaint: String::new(),
+        plan: String::new(),
+        bp: String::new(),
+        pulse: String::new(),
+        temperature: String::new(),
+        symptoms: Vec::new(),
+        diagnoses: Vec::new(),
+        orders: Vec::new(),
+        committed: Vec::new(),
+    };
+    for row in payload.split('\n') {
+        let fields: Vec<&str> = row.split('\t').collect();
+        match fields.first().copied() {
+            Some("complaint") => out.complaint = unescape_field(fields.get(1).unwrap_or(&"")),
+            Some("plan") => out.plan = unescape_field(fields.get(1).unwrap_or(&"")),
+            Some("bp") => out.bp = unescape_field(fields.get(1).unwrap_or(&"")),
+            Some("pulse") => out.pulse = unescape_field(fields.get(1).unwrap_or(&"")),
+            Some("temperature") => out.temperature = unescape_field(fields.get(1).unwrap_or(&"")),
+            Some("symptom") => out
+                .symptoms
+                .push(unescape_field(fields.get(1).unwrap_or(&""))),
+            Some("diagnosis") => out.diagnoses.push((
+                unescape_field(fields.get(1).unwrap_or(&"")),
+                unescape_field(fields.get(2).unwrap_or(&"")),
+            )),
+            Some("order") if fields.len() >= 8 => out.orders.push(OrderDraft {
+                service_id: unescape_field(fields[1]),
+                name: unescape_field(fields[2]),
+                kind: unescape_field(fields[3]),
+                dose: unescape_field(fields[4]),
+                frequency: unescape_field(fields[5]),
+                days: fields[6].parse().unwrap_or(0),
+                quantity: fields[7].parse().unwrap_or(0),
+            }),
+            Some("committed") => out
+                .committed
+                .push(unescape_field(fields.get(1).unwrap_or(&""))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A reasonable unit for a known test. The lab can always overwrite it.
+pub fn unit_hint(name: &str) -> String {
+    let name = name.to_lowercase();
+    if name.contains("haemoglobin") || name.contains("hemoglobin") || name.contains("hgb") {
+        "g/dL".to_owned()
+    } else if name.contains("glucose") {
+        "mmol/L".to_owned()
+    } else if name.contains("wbc") || name.contains("white cell") {
+        "10^9/L".to_owned()
+    } else if name.contains("platelet") {
+        "/µL".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// Tests whose result is a word, not a number. The entry form offers
+/// Positive/Negative buttons for these so a negative is never typed as "-".
+pub fn qualitative_test(name: &str) -> bool {
+    let name = name.to_lowercase();
+    [
+        "malaria",
+        "hiv",
+        "hepatitis",
+        "pregnan",
+        "rdt",
+        "rapid",
+        "dipstick",
+    ]
+    .iter()
+    .any(|key| name.contains(key))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +375,18 @@ pub struct State {
     pub order_query: String,
     pub order_drafts: Vec<OrderDraft>,
     pub wizard_step: usize,
+
+    // Lab results and the held consultation. The draft lives in SQLite so a
+    // doctor can close the app while the sample runs; these fields only mirror
+    // the form that is being edited right now.
+    pub lab_requests: Vec<ServiceRequest>,
+    pub abnormal_result: Option<Observation>,
+    pub lab_result_line: Option<String>,
+    pub lab_result_value: String,
+    pub lab_result_unit: String,
+    pub lab_result_flag: String,
+    pub draft_id: Option<String>,
+    pub committed_orders: Vec<String>,
 }
 
 impl State {
@@ -279,6 +449,14 @@ impl State {
             order_query: String::new(),
             order_drafts: Vec::new(),
             wizard_step: 0,
+            lab_requests: Vec::new(),
+            abnormal_result: None,
+            lab_result_line: None,
+            lab_result_value: String::new(),
+            lab_result_unit: String::new(),
+            lab_result_flag: String::new(),
+            draft_id: None,
+            committed_orders: Vec::new(),
         };
         state.refresh()?;
         Ok(state)
@@ -313,6 +491,26 @@ impl State {
             self.lines.clear();
             self.pinned_patient = None;
         }
+        // Lab requests for the pinned encounter, and the newest abnormal result
+        // for the patient. Both feed the Lab card and the word-first callout.
+        let encounter = match self.pinned_visit.clone() {
+            Some(visit_id) => db::fhir::encounter_by_visit(conn, &visit_id)?,
+            None => None,
+        };
+        self.lab_requests = match &encounter {
+            Some(encounter) => db::fhir::service_requests(conn, &encounter.id)?,
+            None => Vec::new(),
+        };
+        let patient_id = self
+            .pinned_patient
+            .as_ref()
+            .map(|patient| patient.id.clone());
+        self.abnormal_result = match patient_id {
+            Some(patient_id) => db::fhir::abnormal_results(conn, &patient_id, 1)?
+                .into_iter()
+                .next(),
+            None => None,
+        };
         let conn = self.store.conn();
         let mut open = Vec::new();
         for visit in self.visits.iter().filter(|v| v.status != "done") {
@@ -332,13 +530,17 @@ impl State {
         self.pinned_visit = None;
         self.pinned_patient = None;
         self.lines.clear();
+        self.lab_requests.clear();
+        self.abnormal_result = None;
         self.selected.clear();
         self.handover_block = false;
-        self.complaint.clear();
-        self.plan.clear();
-        self.bp.clear();
-        self.pulse.clear();
-        self.temperature.clear();
+        self.draft_id = None;
+        self.committed_orders.clear();
+        self.lab_result_line = None;
+        self.lab_result_value.clear();
+        self.lab_result_unit.clear();
+        self.lab_result_flag.clear();
+        self.clear_consult_form();
         self.tender.clear();
         self.notice = Some("Next patient".to_owned());
     }
@@ -347,6 +549,15 @@ impl State {
         self.pinned_visit = Some(visit_id.to_owned());
         self.selected.clear();
         self.handover_block = false;
+        // A pin starts a fresh patient context. A held note is reloaded from
+        // its draft when the chart opens; it is never carried across patients.
+        self.draft_id = None;
+        self.committed_orders.clear();
+        self.lab_result_line = None;
+        self.lab_result_value.clear();
+        self.lab_result_unit.clear();
+        self.lab_result_flag.clear();
+        self.clear_consult_form();
         self.refresh()
     }
 
@@ -478,6 +689,11 @@ impl State {
         self.save_triage()?;
         self.selected_encounter = None;
         self.clear_triage_draft();
+        // A held note comes back when the doctor reopens the chart after the
+        // lab has filed its result. Loading is idempotent per open chart.
+        if self.load_consult_draft()? {
+            self.notice = Some("Draft restored · result filed".to_owned());
+        }
         // A front-desk user cannot reach the Doctor station, but the drawer
         // still offers "Open Full Chart". Send them to the read-only chart
         // instead of dropping the click.
@@ -530,6 +746,13 @@ impl State {
         if self.stations().contains(&station) {
             self.station = station;
             self.open(station.module());
+            // Entering the doctor station rehydrates a held note. The loader is
+            // a no-op once a draft is loaded, so an in-progress form is kept.
+            if station == Station::Doctor {
+                if let Err(error) = self.load_consult_draft() {
+                    self.notice = Some(format!("Could not restore draft: {error}"));
+                }
+            }
         }
     }
 
@@ -716,6 +939,16 @@ impl State {
             self.notice = Some("No patient selected".to_owned());
             return Ok(());
         };
+        // A held consult exists only while its labs are out. Signing before the
+        // result arrives would write a note the doctor has not seen yet.
+        if self.draft_id.is_some() {
+            let pending = db::fhir::pending_lab_results(self.store.conn(), &encounter.id)?;
+            if pending > 0 {
+                self.notice =
+                    Some("Result still pending · file it in Lab before signing".to_owned());
+                return Ok(());
+            }
+        }
         let author = self.staff.clone();
         let conn = self.store.conn();
 
@@ -778,7 +1011,15 @@ impl State {
             )?;
         }
         let drafts = self.order_drafts.clone();
+        let mut committed = self.committed_orders.clone();
         for order in &drafts {
+            // Lab rows created by "Order lab & hold" already exist. Skip
+            // exactly as many as were committed, so a test re-added after the
+            // result still becomes a new line.
+            if let Some(position) = committed.iter().position(|id| id == &order.service_id) {
+                committed.remove(position);
+                continue;
+            }
             let Some(service) = self
                 .services
                 .iter()
@@ -787,7 +1028,7 @@ impl State {
             else {
                 continue;
             };
-            db::add_line(
+            let line_id = db::add_line(
                 conn,
                 &encounter.visit_id,
                 &service,
@@ -799,6 +1040,7 @@ impl State {
                 "this_visit",
             )?;
             if service.kind == "lab" || service.kind == "service" {
+                let order_id = db::add_order(conn, &encounter.visit_id, &service.name, &author)?;
                 db::fhir::add_service_request(
                     conn,
                     &encounter.id,
@@ -806,6 +1048,8 @@ impl State {
                     service.id.as_str(),
                     &service.name,
                     service.price_minor,
+                    Some(&line_id),
+                    Some(&order_id),
                     &author,
                 )?;
             } else if service.kind == "drug" {
@@ -825,8 +1069,20 @@ impl State {
                 )?;
             }
         }
+        if let Some(draft_id) = self.draft_id.take() {
+            db::consume_consult_draft(conn, &draft_id)?;
+        }
+        self.committed_orders.clear();
         db::fhir::set_status(conn, &encounter.visit_id, "pharmacy")?;
 
+        self.clear_consult_form();
+        self.refresh()?;
+        self.notice = Some("Signed and sent to pharmacy".to_owned());
+        self.open_station(Station::Pharmacy);
+        Ok(())
+    }
+
+    fn clear_consult_form(&mut self) {
         self.complaint.clear();
         self.plan.clear();
         self.bp.clear();
@@ -837,10 +1093,196 @@ impl State {
         self.order_drafts.clear();
         self.diagnosis_query.clear();
         self.order_query.clear();
+    }
+
+    /// The lab request behind a visit line. New rows carry the line id; rows
+    /// created before migration 4 fall back to the test name so an old visit
+    /// can still file a result.
+    pub fn line_request(&self, line: &Line) -> Option<&ServiceRequest> {
+        self.lab_requests
+            .iter()
+            .find(|request| request.line_id.as_deref() == Some(line.id.as_str()))
+            .or_else(|| {
+                self.lab_requests.iter().find(|request| {
+                    request.line_id.is_none()
+                        && request.test_name == line.name
+                        && request.status != "completed"
+                })
+            })
+    }
+
+    /// Mark the sample as taken and open the inline result form on that row.
+    pub fn start_sample(&mut self, line: &Line) -> Result<()> {
+        let request_id = self
+            .line_request(line)
+            .filter(|request| request.status == "ordered")
+            .map(|request| request.id.clone());
+        if let Some(request_id) = request_id {
+            db::fhir::start_sample(self.store.conn(), &request_id)?;
+        }
+        self.lab_result_line = Some(line.id.clone());
+        self.lab_result_value.clear();
+        self.lab_result_unit = unit_hint(&line.name);
+        self.lab_result_flag.clear();
         self.refresh()?;
-        self.notice = Some("Signed and sent to pharmacy".to_owned());
-        self.open_station(Station::Pharmacy);
+        self.notice = Some(format!("Sample taken · enter the {} result", line.name));
         Ok(())
+    }
+
+    /// File a result against the row the lab is looking at, then hand the
+    /// patient back to the doctor when nothing else is pending.
+    pub fn save_lab_result(&mut self, line: &Line) -> Result<()> {
+        let value = self.lab_result_value.trim().to_owned();
+        if value.is_empty() {
+            self.notice = Some("Enter the result before saving".to_owned());
+            return Ok(());
+        }
+        let Some(request) = self.line_request(line).cloned() else {
+            self.notice = Some("This test has no lab request · re-order it".to_owned());
+            return Ok(());
+        };
+        let unit = self.lab_result_unit.trim().to_owned();
+        let flag = self.lab_result_flag.clone();
+        db::fhir::record_lab_result(
+            self.store.conn(),
+            &request.id,
+            &value,
+            &unit,
+            &flag,
+            &self.staff,
+        )?;
+        db::mark_delivered(self.store.conn(), &line.id, &self.staff)?;
+        let encounter = self.active_encounter();
+        if let Some(encounter) = encounter {
+            let pending = db::fhir::pending_lab_results(self.store.conn(), &encounter.id)?;
+            if pending == 0 && encounter.status == "lab" {
+                db::fhir::set_status(self.store.conn(), &encounter.visit_id, "doctor")?;
+            }
+        }
+        self.lab_result_line = None;
+        self.lab_result_value.clear();
+        self.lab_result_unit.clear();
+        self.lab_result_flag.clear();
+        self.refresh()?;
+        self.notice = Some(if flag.is_empty() {
+            format!("Result saved · {}", line.name)
+        } else {
+            format!("Result saved · {} · {flag}", line.name)
+        });
+        Ok(())
+    }
+
+    /// Commit only the lab work, park the note in a draft and send the patient
+    /// to the lab. The drug orders stay uncommitted until the note is signed.
+    pub fn hold_for_result(&mut self) -> Result<()> {
+        let Some(encounter) = self.active_encounter() else {
+            self.notice = Some("No patient selected".to_owned());
+            return Ok(());
+        };
+        // A restored note still lists the lab that was already committed, so
+        // a second hold must not add the same line again.
+        let labs: Vec<OrderDraft> = self
+            .order_drafts
+            .iter()
+            .filter(|order| {
+                order.kind == "lab" && !self.committed_orders.contains(&order.service_id)
+            })
+            .cloned()
+            .collect();
+        if labs.is_empty() {
+            self.notice = Some(
+                if self.order_drafts.iter().any(|order| order.kind == "lab") {
+                    "Lab already ordered · waiting for the result".to_owned()
+                } else {
+                    "Add a lab test before holding".to_owned()
+                },
+            );
+            return Ok(());
+        }
+        let mut all_committed = self.committed_orders.clone();
+        for order in &labs {
+            if !all_committed.contains(&order.service_id) {
+                all_committed.push(order.service_id.clone());
+            }
+        }
+        let payload = encode_consult(&ConsultPayload {
+            complaint: self.complaint.clone(),
+            plan: self.plan.clone(),
+            bp: self.bp.clone(),
+            pulse: self.pulse.clone(),
+            temperature: self.temperature.clone(),
+            symptoms: self.symptom_chips.clone(),
+            diagnoses: self.diagnoses.clone(),
+            orders: self.order_drafts.clone(),
+            committed: all_committed.clone(),
+        });
+        let author = self.staff.clone();
+        let conn = self.store.conn();
+        for order in &labs {
+            let Some(service) = self
+                .services
+                .iter()
+                .find(|service| service.id == order.service_id)
+                .cloned()
+            else {
+                continue;
+            };
+            let line_id = db::add_line(conn, &encounter.visit_id, &service, &author, "this_visit")?;
+            let order_id = db::add_order(conn, &encounter.visit_id, &service.name, &author)?;
+            db::fhir::add_service_request(
+                conn,
+                &encounter.id,
+                &encounter.patient_id,
+                service.id.as_str(),
+                &service.name,
+                service.price_minor,
+                Some(&line_id),
+                Some(&order_id),
+                &author,
+            )?;
+        }
+        let draft_id = db::save_consult_draft(conn, &encounter.id, &payload, &author)?;
+        db::fhir::set_status(conn, &encounter.visit_id, "lab")?;
+        self.draft_id = Some(draft_id);
+        self.committed_orders = all_committed;
+        self.clear_consult_form();
+        self.pinned_visit = None;
+        self.pinned_patient = None;
+        self.lines.clear();
+        self.lab_requests.clear();
+        self.refresh()?;
+        self.open_station(Station::Lobby);
+        self.notice = Some("Held for result · reopen the chart when the lab calls".to_owned());
+        Ok(())
+    }
+
+    /// Restore a held consultation onto the chart. Returns true only when the
+    /// form was actually filled from a draft.
+    pub fn load_consult_draft(&mut self) -> Result<bool> {
+        if self.draft_id.is_some() {
+            return Ok(false);
+        }
+        let Some(encounter) = self.active_encounter() else {
+            return Ok(false);
+        };
+        let Some(draft) = db::latest_consult_draft(self.store.conn(), &encounter.id)? else {
+            return Ok(false);
+        };
+        if draft.encounter_id != encounter.id {
+            return Ok(false);
+        }
+        let payload = decode_consult(&draft.payload_json);
+        self.complaint = payload.complaint;
+        self.plan = payload.plan;
+        self.bp = payload.bp;
+        self.pulse = payload.pulse;
+        self.temperature = payload.temperature;
+        self.symptom_chips = payload.symptoms;
+        self.diagnoses = payload.diagnoses;
+        self.order_drafts = payload.orders;
+        self.committed_orders = payload.committed;
+        self.draft_id = Some(draft.id);
+        Ok(true)
     }
 
     pub fn finish_visit(&mut self) -> Result<()> {
@@ -1294,6 +1736,235 @@ mod tests {
             .expect("legacy status");
         assert_eq!(legacy, "done");
         assert!(state.board.iter().all(|e| e.visit_id != visit_id));
+    }
+
+    /// A checked-in patient sitting in front of the doctor.
+    fn doctor_with_patient() -> (State, String, String) {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        let patient = create_test_patient(&mut state);
+        state.check_in(&patient, "doctor").expect("check in");
+        let visit_id = state.pinned_visit.clone().expect("pinned");
+        state.send_to_doctor(&visit_id).expect("to doctor");
+        (state, patient, visit_id)
+    }
+
+    /// Pay for and file one result the way the Lab card does: pick the first
+    /// undelivered lab line, take the sample, then save the result.
+    fn file_lab_result(state: &mut State, visit_id: &str, value: &str, flag: &str) -> String {
+        state.pin(visit_id).expect("pin");
+        state.open_station(Station::Lab);
+        let lab = state
+            .visible_lines()
+            .into_iter()
+            .find(|line| line.kind == "lab" && line.delivered_at.is_none())
+            .expect("lab line");
+        if lab.needs_payment() {
+            state.selected = vec![lab.id.clone()];
+            state.tender = "10000".to_owned();
+            state.take_payment().expect("lab payment");
+        }
+        state.start_sample(&lab).expect("sample");
+        state.lab_result_value = value.to_owned();
+        state.lab_result_flag = flag.to_owned();
+        state.save_lab_result(&lab).expect("result");
+        lab.id
+    }
+
+    #[test]
+    fn a_lab_result_writes_the_legacy_row_and_an_observation() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.add_order("svc-malaria").expect("lab order");
+        state.sign_consult().expect("sign");
+        let encounter = state.active_encounter().expect("encounter");
+
+        file_lab_result(&mut state, &visit_id, "Positive", "A");
+
+        let labs = db::fhir::observations(state.store.conn(), &encounter.id, "laboratory")
+            .expect("observations");
+        assert_eq!(labs.len(), 1);
+        assert_eq!(labs[0].display_name, "Malaria test");
+        assert_eq!(labs[0].value_text, "Positive");
+        assert_eq!(labs[0].abnormal_flag, "A");
+        let legacy: i64 = state
+            .store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM results r JOIN orders o ON o.id = r.order_id
+                  WHERE o.visit_id = ?1",
+                params![visit_id],
+                |row| row.get(0),
+            )
+            .expect("legacy results");
+        assert_eq!(legacy, 1, "the printer still sees one result row");
+        let order_status: String = state
+            .store
+            .conn()
+            .query_row(
+                "SELECT status FROM orders WHERE visit_id = ?1",
+                params![visit_id],
+                |row| row.get(0),
+            )
+            .expect("legacy order");
+        assert_eq!(order_status, "completed");
+        let requests =
+            db::fhir::service_requests(state.store.conn(), &encounter.id).expect("requests");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].status, "completed");
+        assert_eq!(
+            db::fhir::pending_lab_results(state.store.conn(), &encounter.id).expect("pending"),
+            0
+        );
+    }
+
+    #[test]
+    fn holding_for_a_lab_commits_it_once_and_parks_the_note() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.complaint = "Fever for three days".to_owned();
+        state.plan = "Treat malaria".to_owned();
+        state.toggle_symptom("Fever");
+        state.add_diagnosis("B50.9", "Plasmodium falciparum malaria");
+        state.add_order("svc-malaria").expect("lab");
+        state.add_order("svc-artemether").expect("drug");
+        state.hold_for_result().expect("hold");
+
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(encounter.status, "lab");
+        assert!(state.draft_id.is_some());
+        assert!(state.order_drafts.is_empty(), "the screen is cleared");
+        assert_eq!(state.committed_orders, vec!["svc-malaria".to_owned()]);
+        let lines = db::lines(state.store.conn(), &visit_id).expect("lines");
+        assert_eq!(
+            lines.iter().filter(|line| line.kind == "lab").count(),
+            1,
+            "the lab is committed once"
+        );
+        let requests =
+            db::fhir::service_requests(state.store.conn(), &encounter.id).expect("requests");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].status, "ordered");
+        assert_eq!(
+            db::fhir::pending_lab_results(state.store.conn(), &encounter.id).expect("pending"),
+            1
+        );
+
+        let draft = db::latest_consult_draft(state.store.conn(), &encounter.id)
+            .expect("draft")
+            .expect("draft saved");
+        let payload = decode_consult(&draft.payload_json);
+        assert_eq!(payload.complaint, "Fever for three days");
+        assert_eq!(payload.orders.len(), 2, "the drug order waits in the draft");
+        assert_eq!(payload.committed, vec!["svc-malaria".to_owned()]);
+    }
+
+    #[test]
+    fn opening_the_doctor_station_restores_the_note_and_cannot_rehold_the_lab() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.staff = "Dr A".to_owned();
+        state.set_modules_for_role();
+        state.complaint = "Fever for three days".to_owned();
+        state.add_order("svc-malaria").expect("lab");
+        state.hold_for_result().expect("hold");
+        file_lab_result(&mut state, &visit_id, "Positive", "A");
+
+        // The doctor comes back to their station, not through the Lobby card.
+        state.open_station(Station::Doctor);
+        assert_eq!(
+            state.complaint, "Fever for three days",
+            "the held note is on screen"
+        );
+        assert_eq!(state.committed_orders, vec!["svc-malaria".to_owned()]);
+
+        // The restored row still lists the lab, but it is already committed.
+        state.hold_for_result().expect("repeat hold is a no-op");
+        let lines = db::lines(state.store.conn(), &visit_id).expect("lines");
+        assert_eq!(
+            lines.iter().filter(|line| line.kind == "lab").count(),
+            1,
+            "the held lab is committed once"
+        );
+        assert_eq!(
+            state.pinned_visit.as_deref(),
+            Some(visit_id.as_str()),
+            "a repeat hold leaves the patient on screen"
+        );
+    }
+
+    #[test]
+    fn resuming_a_held_note_skips_the_lab_and_consumes_the_draft() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.complaint = "Fever for three days".to_owned();
+        state.plan = "Treat malaria".to_owned();
+        state.toggle_symptom("Fever");
+        state.add_diagnosis("B50.9", "Plasmodium falciparum malaria");
+        state.add_order("svc-malaria").expect("lab");
+        state.add_order("svc-artemether").expect("drug");
+        state.hold_for_result().expect("hold");
+
+        file_lab_result(&mut state, &visit_id, "Positive", "A");
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(
+            encounter.status, "doctor",
+            "the last result hands the patient back"
+        );
+
+        assert!(state.load_consult_draft().expect("reload"));
+        assert_eq!(state.complaint, "Fever for three days");
+        assert_eq!(state.order_drafts.len(), 2);
+        assert_eq!(state.committed_orders, vec!["svc-malaria".to_owned()]);
+
+        state.sign_consult().expect("sign");
+        let lines = db::lines(state.store.conn(), &visit_id).expect("lines");
+        assert_eq!(
+            lines.iter().filter(|line| line.kind == "lab").count(),
+            1,
+            "the held lab is not repeated"
+        );
+        assert_eq!(lines.iter().filter(|line| line.kind == "drug").count(), 1);
+        let requests =
+            db::fhir::service_requests(state.store.conn(), &encounter.id).expect("requests");
+        assert_eq!(requests.len(), 1, "the held request is reused");
+        assert_eq!(requests[0].status, "completed");
+        assert_eq!(
+            db::fhir::medication_requests(state.store.conn(), &encounter.id)
+                .expect("medicines")
+                .len(),
+            1
+        );
+        assert!(
+            db::latest_consult_draft(state.store.conn(), &encounter.id)
+                .expect("draft")
+                .is_none(),
+            "the draft is consumed on signing"
+        );
+        let after = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(after.status, "pharmacy");
+    }
+
+    #[test]
+    fn abnormal_results_are_read_newest_first_for_the_patient() {
+        let (mut state, patient, visit_id) = doctor_with_patient();
+        state.add_order("svc-malaria").expect("first lab");
+        state.add_order("svc-cbc").expect("second lab");
+        state.sign_consult().expect("sign");
+
+        file_lab_result(&mut state, &visit_id, "Positive", "A");
+        file_lab_result(&mut state, &visit_id, "4.2", "L");
+
+        let abnormal =
+            db::fhir::abnormal_results(state.store.conn(), &patient, 5).expect("abnormal");
+        assert_eq!(abnormal.len(), 2);
+        assert_eq!(abnormal[0].display_name, "Full CBC");
+        assert_eq!(abnormal[0].abnormal_flag, "L");
+        assert_eq!(abnormal[1].display_name, "Malaria test");
+        assert_eq!(abnormal[1].abnormal_flag, "A");
     }
 
     fn create_test_patient(state: &mut State) -> String {

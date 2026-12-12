@@ -3,6 +3,7 @@ use crate::shell::underline_tabs;
 use crate::state::{ICD10, ModuleId, State};
 use ui_kit::components;
 use ui_kit::icons::Icon;
+use ui_kit::theme;
 use ui_shell::egui;
 
 const SYMPTOMS: [&str; 8] = [
@@ -64,6 +65,13 @@ impl Module for Consult {
         });
         ui.add_space(6.0);
 
+        // An abnormal result is the one thing that may change the plan, so it
+        // is said in words before the note is read.
+        if let Some(result) = state.abnormal_result.clone() {
+            super::result_callout(ui, state, &result);
+            ui.add_space(6.0);
+        }
+
         if ui.available_width() >= 1000.0 {
             ui.columns(2, |columns| {
                 reference_pane(&mut columns[0], state);
@@ -105,8 +113,18 @@ fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
                 components::empty_state(ui, "No labs yet", "Results appear here when recorded.");
             } else {
                 for lab in labs {
+                    let flag = super::result_flag_word(&lab.abnormal_flag);
                     ui.horizontal(|ui| {
                         ui.label(components::semibold(lab.display_name));
+                        if !flag.is_empty() {
+                            let palette = theme::current(ui.ctx());
+                            let ink = if lab.abnormal_flag == "CRIT" || lab.abnormal_flag == "A" {
+                                palette.danger
+                            } else {
+                                palette.warning
+                            };
+                            components::badge(ui, flag, ink);
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(components::numeric(lab.value_text));
                             if !lab.unit.is_empty() {
@@ -305,9 +323,12 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 ui.horizontal(|ui| {
                     ui.label(components::semibold(order.name.clone()))
                         .on_hover_text(&kind);
-                    text_field(ui, &mut order.dose, "dose", 72.0);
-                    text_field(ui, &mut order.frequency, "freq", 64.0);
-                    ui.add(egui::DragValue::new(&mut order.days).range(1..=90));
+                    // Dose and duration belong to a prescription, not a test.
+                    if kind == "drug" {
+                        text_field(ui, &mut order.dose, "dose", 72.0);
+                        text_field(ui, &mut order.frequency, "freq", 64.0);
+                        ui.add(egui::DragValue::new(&mut order.days).range(1..=90));
+                    }
                     if ui.button("×").clicked() {
                         remove_order = Some(index);
                     }
@@ -320,9 +341,37 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
     });
 
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
+    if state.draft_id.is_some() {
+        let awaiting = state
+            .lab_requests
+            .iter()
+            .any(|request| request.status != "completed");
+        components::caption(
+            ui,
+            if awaiting {
+                "Held for a lab result · file it in Lab, then reopen the chart to sign."
+            } else {
+                "Draft restored · result filed · review and sign."
+            },
+        );
+    }
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Save draft").clicked() {
             state.save_draft();
+        }
+        let has_lab = state.order_drafts.iter().any(|order| {
+            order.kind == "lab" && !state.committed_orders.contains(&order.service_id)
+        });
+        if ui
+            .add_enabled(
+                has_lab,
+                egui::Button::new("Order lab & hold").min_size(egui::vec2(160.0, 44.0)),
+            )
+            .clicked()
+        {
+            if let Err(e) = state.hold_for_result() {
+                state.notice = Some(e.to_string());
+            }
         }
         if components::primary_action(ui, "Sign & Send to Pharmacy ✓", 44.0).clicked() {
             if let Err(e) = state.sign_consult() {
