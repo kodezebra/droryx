@@ -11,7 +11,7 @@ impl Module for Chart {
         ModuleId::Chart
     }
     fn icon(&self) -> Icon {
-        Icon::RECEIPT
+        Icon::named("clipboard").unwrap_or(Icon::RECEIPT)
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, state: &mut State) {

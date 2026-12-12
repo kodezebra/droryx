@@ -1,6 +1,8 @@
 mod chart;
 mod consult;
 mod counter;
+mod lab;
+mod pharmacy;
 mod queue;
 mod services;
 mod today;
@@ -23,6 +25,8 @@ pub fn all() -> Vec<Box<dyn Module>> {
     vec![
         Box::new(queue::Queue),
         Box::new(consult::Consult),
+        Box::new(lab::Lab),
+        Box::new(pharmacy::Pharmacy),
         Box::new(counter::Counter),
         Box::new(today::Today),
         Box::new(chart::Chart),
@@ -32,12 +36,14 @@ pub fn all() -> Vec<Box<dyn Module>> {
 
 pub fn icon_for(id: ModuleId) -> Icon {
     match id {
-        ModuleId::Queue => Icon::USER,
-        ModuleId::Consult => Icon::DOCUMENT,
+        ModuleId::Queue => Icon::named("users").unwrap_or(Icon::USER),
+        ModuleId::Consult => Icon::named("stethoscope").unwrap_or(Icon::DOCUMENT),
+        ModuleId::Lab => Icon::named("microscope").unwrap_or(Icon::BOXES),
+        ModuleId::Pharmacy => Icon::named("pill").unwrap_or(Icon::PACKAGE),
         ModuleId::Counter => Icon::MONEY,
-        ModuleId::Today => Icon::DASHBOARD,
-        ModuleId::Chart => Icon::RECEIPT,
-        ModuleId::Services => Icon::BOXES,
+        ModuleId::Today => Icon::named("calendar").unwrap_or(Icon::DASHBOARD),
+        ModuleId::Chart => Icon::named("clipboard").unwrap_or(Icon::RECEIPT),
+        ModuleId::Services => Icon::named("package").unwrap_or(Icon::BOXES),
     }
 }
 

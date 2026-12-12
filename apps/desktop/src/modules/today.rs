@@ -11,7 +11,7 @@ impl Module for Today {
         ModuleId::Today
     }
     fn icon(&self) -> Icon {
-        Icon::DASHBOARD
+        Icon::named("calendar").unwrap_or(Icon::DASHBOARD)
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, state: &mut State) {

@@ -13,7 +13,7 @@ impl Module for Services {
         ModuleId::Services
     }
     fn icon(&self) -> Icon {
-        Icon::BOXES
+        Icon::named("package").unwrap_or(Icon::BOXES)
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, state: &mut State) {
@@ -60,6 +60,13 @@ impl Module for Services {
                     text_field(ui, &mut state.svc_price, "Price", 140.0);
                     text_field(ui, &mut state.svc_cost, "Our cost", 140.0);
                 });
+                if state.svc_kind == "drug" {
+                    ui.horizontal_wrapped(|ui| {
+                        text_field(ui, &mut state.svc_stock, "Stock on hand", 140.0);
+                        text_field(ui, &mut state.svc_expiry, "Expiry (YYYY-MM-DD)", 180.0);
+                    });
+                    components::caption(ui, "Leave stock blank if not tracked yet.");
+                }
                 ui.checkbox(&mut state.svc_collect_before, "Collect before the service");
                 ui.checkbox(&mut state.svc_requires_prescription, "Needs a prescription");
                 ui.add_space(8.0);
@@ -88,6 +95,14 @@ impl Module for Services {
                     }
                     if s.requires_prescription {
                         status_badge(ui, "Rx");
+                    }
+                    if s.kind == "drug" {
+                        let today = crate::db::today_iso();
+                        if let Some(word) = s.stock_word(&today) {
+                            status_badge(ui, &word);
+                        } else if let Some(stock) = s.stock_on_hand {
+                            status_badge(ui, &format!("Stock {stock}"));
+                        }
                     }
                     if owner {
                         let id = s.id.clone();
