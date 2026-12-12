@@ -543,6 +543,50 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                     }
                 }
             });
+            let mut unmapped: Vec<String> = Vec::new();
+            let lab_cap = if scope.as_deref() == Some("Labs") {
+                6
+            } else {
+                3
+            };
+            for hit in lab_hits.iter().take(lab_cap) {
+                let mapped = hit
+                    .catalog_ref
+                    .as_ref()
+                    .is_some_and(|id| state.services.iter().any(|svc| &svc.id == id))
+                    || state.services.iter().any(|svc| {
+                        svc.kind == "lab"
+                            && (svc.name.eq_ignore_ascii_case(&hit.name)
+                                || hit.name.to_lowercase().contains(&svc.name.to_lowercase()))
+                    });
+                if !mapped {
+                    unmapped.push(hit.name.clone());
+                }
+            }
+            let drug_cap = if scope.as_deref() == Some("Rx") { 6 } else { 3 };
+            for hit in drug_hits.iter().take(drug_cap) {
+                let mapped = hit
+                    .catalog_ref
+                    .as_ref()
+                    .is_some_and(|id| state.services.iter().any(|svc| &svc.id == id))
+                    || state.services.iter().any(|svc| {
+                        svc.kind == "drug"
+                            && (svc.name.eq_ignore_ascii_case(&hit.name)
+                                || hit.name.to_lowercase().contains(&svc.name.to_lowercase()))
+                    });
+                if !mapped {
+                    unmapped.push(hit.name.clone());
+                }
+            }
+            if !unmapped.is_empty() {
+                components::caption(
+                    ui,
+                    &format!(
+                        "Not in your catalog yet: {} · add them in Services & fees",
+                        unmapped.join(", ")
+                    ),
+                );
+            }
         }
         if state.order_drafts.is_empty() {
             components::empty_state(ui, "No orders", "Search above to add tests or medicine.");

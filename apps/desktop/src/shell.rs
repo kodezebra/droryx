@@ -66,7 +66,6 @@ impl ClinicShell {
         self.frame(ui);
         let commands = self.commands();
         self.palette.show(ui.ctx(), &commands, &mut self.state);
-        self.state.notice = None;
     }
 
     fn keys(&mut self, ui: &mut egui::Ui) {
@@ -535,7 +534,7 @@ impl ClinicShell {
                 }
             }
         }
-        if let Some(notice) = self.state.notice.clone() {
+        if let Some(notice) = self.state.notice.take() {
             regions::status_item(
                 ui,
                 Icon::CHECK,
