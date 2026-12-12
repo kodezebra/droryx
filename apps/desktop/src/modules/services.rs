@@ -46,9 +46,41 @@ impl Module for Services {
         }
 
         ui.add_space(10.0);
-        let services = state.services.clone();
+        components::section_title(ui, "You offer");
+        let list_before = state.svc_list_query.clone();
+        let width = ui.available_width();
+        components::search_field_sized(
+            ui,
+            &mut state.svc_list_query,
+            "Search what you offer — e.g. CBC, Artemether",
+            width,
+            38.0,
+        );
+        if state.svc_list_query != list_before {
+            state.svc_list_limit = 10;
+        }
+        let list_query = state.svc_list_query.trim().to_lowercase();
+        let services: Vec<_> = state
+            .services
+            .iter()
+            .filter(|svc| list_query.is_empty() || svc.name.to_lowercase().contains(&list_query))
+            .cloned()
+            .collect();
+        let total = services.len();
+        let visible: Vec<_> = services.into_iter().take(state.svc_list_limit).collect();
+        let shown = visible.len();
         components::card(ui, |ui| {
-            for s in services {
+            if visible.is_empty() {
+                components::caption(
+                    ui,
+                    if total == 0 && list_query.is_empty() {
+                        "Nothing here yet — add a service above or pick from the suggestions below."
+                    } else {
+                        "No matches for your search."
+                    },
+                );
+            }
+            for s in visible {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(components::semibold(&s.name));
                     status_badge(ui, &s.kind);
@@ -98,6 +130,17 @@ impl Module for Services {
                     );
                 });
                 ui.separator();
+            }
+            if total > state.svc_list_limit {
+                if ui
+                    .add_sized([160.0, 44.0], egui::Button::new("Show more"))
+                    .clicked()
+                {
+                    state.svc_list_limit += 10;
+                }
+            }
+            if shown > 0 {
+                components::caption(ui, &format!("Showing {shown} of {total}"));
             }
         });
 
