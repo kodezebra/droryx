@@ -60,6 +60,7 @@ pub enum Station {
     Doctor,
     Lab,
     Pharmacy,
+    Counter,
     Today,
     Chart,
     Services,
@@ -73,9 +74,24 @@ impl Station {
             Self::Doctor => "Doctor",
             Self::Lab => "Lab",
             Self::Pharmacy => "Pharmacy",
+            Self::Counter => "Counter",
             Self::Today => "Today",
             Self::Chart => "Chart",
             Self::Services => "Services",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lobby => "waiting",
+            Self::Triage => "triage",
+            Self::Doctor => "doctor",
+            Self::Lab => "lab",
+            Self::Pharmacy => "pharmacy",
+            Self::Counter => "counter",
+            Self::Today => "today",
+            Self::Chart => "chart",
+            Self::Services => "services",
         }
     }
 
@@ -83,7 +99,7 @@ impl Station {
         match self {
             Self::Lobby | Self::Triage => ModuleId::Queue,
             Self::Doctor => ModuleId::Consult,
-            Self::Lab | Self::Pharmacy => ModuleId::Counter,
+            Self::Lab | Self::Pharmacy | Self::Counter => ModuleId::Counter,
             Self::Today => ModuleId::Today,
             Self::Chart => ModuleId::Chart,
             Self::Services => ModuleId::Services,
@@ -97,9 +113,10 @@ impl Station {
             Self::Doctor => "F3",
             Self::Lab => "F4",
             Self::Pharmacy => "F5",
-            Self::Today => "F6",
-            Self::Chart => "F7",
-            Self::Services => "F8",
+            Self::Counter => "F6",
+            Self::Today => "F7",
+            Self::Chart => "F8",
+            Self::Services => "F9",
         }
     }
 
@@ -113,6 +130,7 @@ impl Station {
                 Self::Triage,
                 Self::Lab,
                 Self::Pharmacy,
+                Self::Counter,
                 Self::Today,
                 Self::Chart,
             ],
@@ -123,6 +141,7 @@ impl Station {
                 Self::Doctor,
                 Self::Lab,
                 Self::Pharmacy,
+                Self::Counter,
                 Self::Today,
                 Self::Chart,
                 Self::Services,
@@ -828,6 +847,28 @@ impl State {
         self.sign_consult()
     }
 
+    /// Which item kind this station serves. The counter serves everything;
+    /// Lab takes samples and Pharmacy dispenses medicines.
+    pub fn station_kind(&self) -> Option<&'static str> {
+        match self.station {
+            Station::Lab => Some("lab"),
+            Station::Pharmacy => Some("drug"),
+            _ => None,
+        }
+    }
+
+    pub fn visible_lines(&self) -> Vec<Line> {
+        match self.station_kind() {
+            Some(kind) => self
+                .lines
+                .iter()
+                .filter(|line| line.kind == kind)
+                .cloned()
+                .collect(),
+            None => self.lines.clone(),
+        }
+    }
+
     pub fn toggle(&mut self, line_id: &str) {
         if let Some(index) = self.selected.iter().position(|id| id == line_id) {
             self.selected.remove(index);
@@ -838,10 +879,10 @@ impl State {
 
     pub fn select_all_to_pay(&mut self) {
         self.selected = self
-            .lines
+            .visible_lines()
             .iter()
-            .filter(|l| l.needs_payment())
-            .map(|l| l.id.clone())
+            .filter(|line| line.needs_payment())
+            .map(|line| line.id.clone())
             .collect();
     }
 
@@ -887,10 +928,10 @@ impl State {
             return Ok(());
         };
         let ids: Vec<String> = self
-            .lines
+            .visible_lines()
             .iter()
-            .filter(|l| l.needs_payment())
-            .map(|l| l.id.clone())
+            .filter(|line| line.needs_payment())
+            .map(|line| line.id.clone())
             .collect();
         db::mark_on_account(self.store.conn(), &visit_id, &ids, &self.staff)?;
         self.selected.clear();
@@ -928,15 +969,23 @@ impl State {
     }
 
     pub fn serve_next(&mut self) -> Result<()> {
-        let next = self
-            .visits
+        // Prefer a patient already at this station; fall back to the longest
+        // waiting open encounter so the queue never stalls.
+        let station = self.station.as_str();
+        let target = self
+            .board
             .iter()
-            .find(|v| matches!(v.status.as_str(), "at_counter" | "waiting" | "with_doctor"))
-            .map(|v| v.id.clone());
-        if let Some(id) = next {
+            .find(|encounter| encounter.status == station)
+            .or_else(|| {
+                self.board
+                    .iter()
+                    .find(|encounter| encounter.status != "completed")
+            })
+            .map(|encounter| encounter.visit_id.clone());
+        if let Some(id) = target {
             self.pin(&id)?;
         } else {
-            self.notice = Some("Nobody at the counter".to_owned());
+            self.notice = Some(format!("Nobody waiting at {}", self.station.label()));
         }
         Ok(())
     }
@@ -948,7 +997,7 @@ impl State {
             !self.lines.is_empty() && self.lines.iter().all(|l| l.delivered_at.is_some());
         if all_done {
             if let Some(id) = self.pinned_visit.clone() {
-                db::set_visit_status(self.store.conn(), &id, "done")?;
+                db::fhir::set_status(self.store.conn(), &id, "completed")?;
             }
             self.refresh()?;
             self.notice = Some("Visit done · next patient".to_owned());
@@ -957,17 +1006,23 @@ impl State {
     }
 
     pub fn done(&mut self) -> Result<()> {
-        let unpaid: Vec<&Line> = self.lines.iter().filter(|l| l.needs_payment()).collect();
+        let visible = self.visible_lines();
+        let unpaid: Vec<&Line> = visible.iter().filter(|line| line.needs_payment()).collect();
         if !unpaid.is_empty() {
             self.handover_block = true;
             return Ok(());
         }
-        let ids: Vec<String> = self.lines.iter().map(|l| l.id.clone()).collect();
+        let ids: Vec<String> = visible.iter().map(|line| line.id.clone()).collect();
         for id in ids {
             db::mark_delivered(self.store.conn(), &id, &self.staff)?;
         }
-        if let Some(id) = self.pinned_visit.clone() {
-            db::set_visit_status(self.store.conn(), &id, "done")?;
+        self.refresh()?;
+        let all_done =
+            !self.lines.is_empty() && self.lines.iter().all(|line| line.delivered_at.is_some());
+        if all_done {
+            if let Some(id) = self.pinned_visit.clone() {
+                db::fhir::set_status(self.store.conn(), &id, "completed")?;
+            }
         }
         self.pinned_visit = None;
         self.handover_block = false;
@@ -1072,6 +1127,7 @@ mod tests {
     use super::*;
     use crate::db::MIGRATIONS;
     use crate::settings::Settings;
+    use rusqlite::params;
     use storage::Store;
 
     #[test]
@@ -1169,6 +1225,75 @@ mod tests {
         assert_eq!(state.wizard_step, 0);
         assert!(!state.show_new);
         assert_eq!(state.board.len(), 1);
+    }
+
+    #[test]
+    fn lab_then_pharmacy_payments_complete_the_board() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state = State::new(store, Settings::default()).expect("state");
+        let patient = create_test_patient(&mut state);
+        state.check_in(&patient, "doctor").expect("check in");
+        let visit_id = state.pinned_visit.clone().expect("pinned");
+        state.add_order("svc-malaria").expect("lab order");
+        state.add_order("svc-artemether").expect("drug order");
+        state.sign_consult().expect("sign");
+
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(encounter.status, "pharmacy");
+
+        // Lab: pay the test, take the sample. The visit stays on the board
+        // because the consultation and the medicine are still undelivered.
+        state.open_station(Station::Lab);
+        let lab = state.visible_lines();
+        assert_eq!(lab.len(), 1, "lab sees only its own item");
+        assert_eq!(lab[0].kind, "lab");
+        state.selected = vec![lab[0].id.clone()];
+        state.tender = "2000".to_owned();
+        state.take_payment().expect("lab payment");
+        assert_eq!(state.visible_lines()[0].status(), "Paid ✓");
+        state.deliver(&lab[0].id).expect("sample taken");
+        let still = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_ne!(still.status, "completed", "pharmacy item is still out");
+
+        // Pharmacy: pay the drug, dispense it, and the encounter leaves the board.
+        state.open_station(Station::Pharmacy);
+        let drug = state.visible_lines();
+        assert_eq!(drug.len(), 1, "pharmacy sees only its own item");
+        assert_eq!(drug[0].kind, "drug");
+        state.selected = vec![drug[0].id.clone()];
+        state.tender = "3500".to_owned();
+        state.take_payment().expect("drug payment");
+        assert_eq!(state.visible_lines()[0].status(), "Paid ✓");
+        state.deliver(&drug[0].id).expect("dispensed");
+
+        // The free consultation is delivered too, so the visit can close.
+        let consult = state
+            .lines
+            .iter()
+            .find(|line| line.kind == "consultation")
+            .map(|line| line.id.clone())
+            .expect("consultation line");
+        state.deliver(&consult).expect("consultation delivered");
+        let finished = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(finished.status, "completed");
+        let legacy: String = state
+            .store
+            .conn()
+            .query_row(
+                "SELECT status FROM visits WHERE id = ?1",
+                params![visit_id],
+                |row| row.get(0),
+            )
+            .expect("legacy status");
+        assert_eq!(legacy, "done");
+        assert!(state.board.iter().all(|e| e.visit_id != visit_id));
     }
 
     fn create_test_patient(state: &mut State) -> String {

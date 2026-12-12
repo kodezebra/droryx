@@ -1,5 +1,5 @@
 use super::{Module, hint, status_badge, text_field};
-use crate::state::{ModuleId, State};
+use crate::state::{ModuleId, State, Station};
 use ui_kit::components;
 use ui_kit::icons::Icon;
 use ui_shell::egui;
@@ -31,13 +31,25 @@ impl Module for Counter {
                     state.notice = Some(e.to_string());
                 }
             }
-            components::caption(ui, "One counter · any order");
+            let caption = match state.station {
+                Station::Lab => "Lab station · take samples",
+                Station::Pharmacy => "Pharmacy station · dispense medicines",
+                _ => "One counter · any order",
+            };
+            components::caption(ui, caption);
         });
 
         if state.handover_block {
             components::card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(components::semibold("1 item still to pay"));
+                    let count = state
+                        .visible_lines()
+                        .iter()
+                        .filter(|l| l.needs_payment())
+                        .count();
+                    ui.label(components::semibold(format!(
+                        "{count} item(s) still to pay"
+                    )));
                     for line in state.lines.iter().filter(|l| l.needs_payment()) {
                         ui.label(format!(
                             "{} · {}",
@@ -68,7 +80,13 @@ impl Module for Counter {
         }
 
         components::section_title(ui, "To serve");
-        let open = state.open_lines.clone();
+        let kind = state.station_kind();
+        let open: Vec<_> = state
+            .open_lines
+            .iter()
+            .filter(|(_, _, line)| kind.is_none_or(|k| line.kind == k))
+            .cloned()
+            .collect();
         if open.is_empty() {
             components::empty_state(ui, "Nothing waiting", "Check in a patient to begin.");
         } else {
@@ -91,8 +109,13 @@ impl Module for Counter {
                             } else {
                                 true
                             };
+                            let action = match state.station {
+                                Station::Lab => "Sample taken",
+                                Station::Pharmacy => "Dispensed",
+                                _ => "Deliver",
+                            };
                             if ui
-                                .add_enabled(can_deliver, egui::Button::new("Deliver"))
+                                .add_enabled(can_deliver, egui::Button::new(action))
                                 .clicked()
                             {
                                 if let Err(e) = state.deliver(&line.id) {
@@ -116,7 +139,7 @@ impl Module for Counter {
             components::empty_state(ui, "No patient open", "Tap Open on a row above.");
             return;
         }
-        let lines = state.lines.clone();
+        let lines = state.visible_lines();
         components::card(ui, |ui| {
             for line in &lines {
                 ui.horizontal(|ui| {

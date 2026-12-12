@@ -28,12 +28,13 @@ impl ClinicShell {
                 s.open_station(Station::Pharmacy)
             })
             .hint("F5"),
-            Command::new("Today", |s: &mut State| s.open_station(Station::Today)).hint("F6"),
-            Command::new("Chart", |s: &mut State| s.open_station(Station::Chart)).hint("F7"),
+            Command::new("Counter", |s: &mut State| s.open_station(Station::Counter)).hint("F6"),
+            Command::new("Today", |s: &mut State| s.open_station(Station::Today)).hint("F7"),
+            Command::new("Chart", |s: &mut State| s.open_station(Station::Chart)).hint("F8"),
             Command::new("Services", |s: &mut State| {
                 s.open_station(Station::Services)
             })
-            .hint("F8"),
+            .hint("F9"),
             Command::new("Next patient", |s: &mut State| s.next_patient()),
         ];
         Self {
@@ -602,6 +603,7 @@ fn station_key(index: usize) -> Option<egui::Key> {
         5 => Some(egui::Key::F6),
         6 => Some(egui::Key::F7),
         7 => Some(egui::Key::F8),
+        8 => Some(egui::Key::F9),
         _ => None,
     }
 }
