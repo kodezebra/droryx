@@ -657,13 +657,31 @@ impl ClinicShell {
                 self.state.zoom_dirty = true;
             }
             let mut preview = self.state.zoom;
+            // Subtle paint, scoped to the slider only: pale indigo filled
+            // rail, small round knob (handle radius = allocated height/2.5,
+            // so 14px allocation draws an ~11px circle) in surface fill
+            // with a muted outline; the accent appears only on hover/active.
+            let palette = kit_theme::current(ui.ctx());
             let slider = ui
-                .add_sized(
-                    [110.0, 24.0],
-                    egui::Slider::new(&mut preview, 0.80..=1.15)
-                        .text("")
-                        .show_value(false),
-                )
+                .scope(|ui| {
+                    let visuals = ui.visuals_mut();
+                    visuals.selection.bg_fill = palette.accent_soft.into();
+                    visuals.widgets.inactive.bg_fill = palette.surface.into();
+                    visuals.widgets.inactive.fg_stroke =
+                        egui::Stroke::new(1.0, egui::Color32::from(palette.border_strong));
+                    visuals.widgets.hovered.bg_fill = palette.surface.into();
+                    visuals.widgets.hovered.fg_stroke =
+                        egui::Stroke::new(1.0, egui::Color32::from(palette.accent_ink()));
+                    visuals.widgets.active = visuals.widgets.hovered;
+                    ui.add_sized(
+                        [110.0, 14.0],
+                        egui::Slider::new(&mut preview, 0.80..=1.15)
+                            .text("")
+                            .show_value(false)
+                            .handle_shape(egui::style::HandleShape::Circle),
+                    )
+                })
+                .inner
                 .on_hover_text("Display zoom — drag, or Ctrl++/Ctrl+-");
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 let snapped = theme::snap_zoom(preview);
