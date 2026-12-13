@@ -5,7 +5,7 @@ name: Windows build
 on:
   push:
     tags:
-      - 'droryx-v*'
+      - '[0-9]*'
   workflow_dispatch:
 
 permissions:
@@ -29,7 +29,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $version = if ($env:TAG -match '^droryx-v(.+)$') { $Matches[1] } else { '0.1.0' }
+          $version = if ($env:TAG -match '^\d+\.\d+\.\d+$') { $env:TAG } else { '0.1.0' }
           $asset = "DrOryx-Setup-$version.exe"
           Copy-Item target/x86_64-pc-windows-msvc/release/desktop.exe $asset
           "ASSET=$asset" >> $env:GITHUB_ENV
