@@ -142,6 +142,28 @@ impl Module for Today {
                 }
 
                 ui.add_space(SPACING.sm);
+                components::caption(ui, "Nearby PCs (you still enter their pairing code):");
+                let nearby = state.discovery.nearby();
+                let discovery_error = state.discovery.error().map(str::to_owned);
+                if nearby.is_empty() {
+                    components::caption(ui, "None found yet. Check both PCs are on the same network.");
+                } else {
+                    for pc in nearby {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} · {}:{}", pc.name, pc.host, pc.port));
+                            if quiet_button(ui, "Use").clicked() {
+                                state.sync_peer_draft.name = pc.name;
+                                state.sync_peer_draft.host = pc.host;
+                                state.sync_peer_draft.port = pc.port.to_string();
+                            }
+                        });
+                    }
+                }
+                if let Some(error) = discovery_error {
+                    components::caption(ui, &error);
+                }
+
+                ui.add_space(SPACING.sm);
                 components::caption(ui, "Add another PC by its address and pairing code:");
                 ui.horizontal_wrapped(|ui| {
                     text_field(ui, &mut state.sync_peer_draft.name, "Name", 150.0);
