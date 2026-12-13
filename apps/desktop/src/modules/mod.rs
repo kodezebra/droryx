@@ -373,7 +373,7 @@ pub(crate) fn result_callout(ui: &mut egui::Ui, state: &mut State, observation: 
             }
             ui.label(egui::RichText::new(detail).color(egui::Color32::from(palette.text)));
             if secondary_sized(ui, "Review in Labs", 150.0).clicked() {
-                state.chart_tab = 1;
+                state.chart_tab = consult::CONSULT_TAB_LABS;
                 if state.stations().contains(&Station::Doctor) {
                     state.open(ModuleId::Consult);
                 } else {

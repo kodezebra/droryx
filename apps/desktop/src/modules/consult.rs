@@ -21,6 +21,12 @@ const SYMPTOMS: [&str; 8] = [
     "Abdominal pain",
 ];
 
+/// The doctor screen is one column with one tab row. `chart_tab` is reused as
+/// the top-level selection: Today is the active work, the rest are reference.
+pub(crate) const CONSULT_TAB_TODAY: usize = 0;
+pub(crate) const CONSULT_TAB_LABS: usize = 2;
+pub(crate) const CONSULT_TAB_MEDS: usize = 3;
+
 pub struct Consult;
 
 impl Module for Consult {
@@ -76,45 +82,47 @@ impl Module for Consult {
             ui.add_space(SPACING.sm);
         }
 
-        if ui.available_width() >= 1000.0 {
-            ui.columns(2, |columns| {
-                reference_pane(&mut columns[0], state);
-                action_pane(&mut columns[1], state);
-            });
+        // One column, one tab row. The old two-column split widened the
+        // workspace until the right pane painted under the patient rail;
+        // a single tab strip keeps the doctor's work in the center.
+        let tabs = [
+            (
+                "Today".to_owned(),
+                Icon::named("clipboard").unwrap_or(Icon::RECEIPT),
+            ),
+            (
+                "Past".to_owned(),
+                Icon::named("calendar").unwrap_or(Icon::DASHBOARD),
+            ),
+            (
+                "Labs".to_owned(),
+                Icon::named("microscope").unwrap_or(Icon::BOXES),
+            ),
+            (
+                "Meds".to_owned(),
+                Icon::named("pill").unwrap_or(Icon::PACKAGE),
+            ),
+        ];
+        if let Some(next) =
+            underline_tabs(ui, egui::Id::new("consult_view"), &tabs, state.chart_tab)
+        {
+            state.chart_tab = next;
+        }
+        ui.add_space(SPACING.sm);
+        if state.chart_tab == CONSULT_TAB_TODAY {
+            action_pane(ui, state);
         } else {
             reference_pane(ui, state);
-            ui.separator();
-            action_pane(ui, state);
         }
     }
 }
 
-/// Left pane: the past that informs today's decision. Read-only, never a tab
-/// hunt — the three filters only change which history is shown.
+/// Reference half of the doctor screen: the past that informs today's
+/// decision. The top-level tab row picks which slice to read; it is never a
+/// second, nested tab strip.
 fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
-    components::section_title(ui, "Past visits & labs");
-    let tabs = [
-        (
-            "All".to_owned(),
-            Icon::named("layout-dashboard").unwrap_or(Icon::DASHBOARD),
-        ),
-        (
-            "Labs".to_owned(),
-            Icon::named("microscope").unwrap_or(Icon::BOXES),
-        ),
-        (
-            "Meds".to_owned(),
-            Icon::named("pill").unwrap_or(Icon::PACKAGE),
-        ),
-    ];
-    if let Some(next) = underline_tabs(ui, egui::Id::new("chart_reference"), &tabs, state.chart_tab)
-    {
-        state.chart_tab = next;
-    }
-    ui.add_space(SPACING.sm);
-
     components::card(ui, |ui| match state.chart_tab {
-        1 => {
+        CONSULT_TAB_LABS => {
             components::caption(ui, "Laboratory observations, newest last.");
             let labs = crate::db::fhir::observations(
                 state.store.conn(),
@@ -148,7 +156,7 @@ fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
                 }
             }
         }
-        2 => {
+        CONSULT_TAB_MEDS => {
             components::caption(ui, "Active medicines from earlier visits.");
             let meds =
                 crate::db::fhir::medication_requests(state.store.conn(), &encounter_id(state))
@@ -218,8 +226,6 @@ fn encounter_id(state: &State) -> String {
 /// Right pane: everything needed to decide and sign, without leaving the
 /// screen. Money is never rendered here.
 fn action_pane(ui: &mut egui::Ui, state: &mut State) {
-    components::section_title(ui, "Today's consultation");
-
     components::card(ui, |ui| {
         ui.label(components::semibold("Chief complaint & symptoms"));
         ui.horizontal_wrapped(|ui| {
