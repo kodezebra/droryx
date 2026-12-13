@@ -623,80 +623,11 @@ impl ClinicShell {
                 kit_theme::current(ui.ctx()).accent.into(),
             );
         }
-        // Word-style zoom slider at the extreme right end. `status_end`
-        // lays out right-to-left, so register in reverse visual order:
-        // percentage (rightmost, click resets), +, slider, −, then the
-        // version left of the group. The slider drags continuously but
-        // commits only on release (snapped to a step), so applying zoom
-        // never thrashes the font atlas mid-drag. Percent is tabular mono
-        // at a fixed width so the group never jitters between 95% and 100%.
+        // Word-style zoom control at the extreme right end: one custom
+        // painted widget (see `zoom_control`) registered first in the
+        // right-to-left tail so it lands flush to the edge, version after it.
         regions::status_end(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = SPACING.xs;
-            let percent = ui
-                .add_sized(
-                    [44.0, 24.0],
-                    egui::Button::new(
-                        components::numeric(format!("{:.0}%", self.state.zoom * 100.0))
-                            .size(TYPE.status),
-                    )
-                    .fill(egui::Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::NONE)
-                    .corner_radius(egui::CornerRadius::same(RADII.sm as u8)),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Display zoom — click to reset to 95% (Ctrl+0)");
-            if percent.clicked() {
-                self.state.zoom = theme::DESKTOP_ZOOM;
-                self.state.zoom_dirty = true;
-            }
-            if zoom_button(ui, "+")
-                .on_hover_text("Zoom in (Ctrl++)")
-                .clicked()
-            {
-                self.state.zoom = theme::step_zoom(self.state.zoom, true);
-                self.state.zoom_dirty = true;
-            }
-            let mut preview = self.state.zoom;
-            // Subtle paint, scoped to the slider only: pale indigo filled
-            // rail, small round knob (handle radius = allocated height/2.5,
-            // so 14px allocation draws an ~11px circle) in surface fill
-            // with a muted outline; the accent appears only on hover/active.
-            let palette = kit_theme::current(ui.ctx());
-            let slider = ui
-                .scope(|ui| {
-                    let visuals = ui.visuals_mut();
-                    visuals.selection.bg_fill = palette.accent_soft.into();
-                    visuals.widgets.inactive.bg_fill = palette.surface.into();
-                    visuals.widgets.inactive.fg_stroke =
-                        egui::Stroke::new(1.0, egui::Color32::from(palette.border_strong));
-                    visuals.widgets.hovered.bg_fill = palette.surface.into();
-                    visuals.widgets.hovered.fg_stroke =
-                        egui::Stroke::new(1.0, egui::Color32::from(palette.accent_ink()));
-                    visuals.widgets.active = visuals.widgets.hovered;
-                    ui.add_sized(
-                        [110.0, 14.0],
-                        egui::Slider::new(&mut preview, 0.80..=1.15)
-                            .text("")
-                            .show_value(false)
-                            .handle_shape(egui::style::HandleShape::Circle),
-                    )
-                })
-                .inner
-                .on_hover_text("Display zoom — drag, or Ctrl++/Ctrl+-");
-            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
-                let snapped = theme::snap_zoom(preview);
-                if snapped != self.state.zoom {
-                    self.state.zoom = snapped;
-                    self.state.zoom_dirty = true;
-                }
-            }
-            if zoom_button(ui, "−")
-                .on_hover_text("Zoom out (Ctrl+-)")
-                .clicked()
-            {
-                self.state.zoom = theme::step_zoom(self.state.zoom, false);
-                self.state.zoom_dirty = true;
-            }
+            zoom_control(ui, &mut self.state);
             ui.add_space(SPACING.md);
             ui.label(
                 egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -707,28 +638,160 @@ impl ClinicShell {
     }
 }
 
-/// Compact 24px square stepper key flanking the zoom slider. The bar is
-/// 36px chrome (list density), so this is the one documented exception to
-/// the 40px desktop action height.
-fn zoom_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+/// Word-style zoom control, hand-painted: tiny muted −/+ glyphs (text, not
+/// buttons), a 2px track, and an 8px round knob — deliberately quiet so it
+/// never pulls the eye in the chrome. Dragging previews the thumb position
+/// but commits only on release, snapped to a 5% step, so zoom never
+/// rebuilds the font atlas mid-drag. The whole control allocates exactly
+/// the 36px bar height, so nothing paints outside the status bar at any
+/// zoom. Clicking the percentage resets to the default.
+fn zoom_control(ui: &mut egui::Ui, state: &mut State) {
+    const TRACK_W: f32 = 100.0;
+    const W: f32 = 194.0;
     let palette = kit_theme::current(ui.ctx());
-    ui.scope(|ui| {
-        components::focus_ring(ui);
-        ui.add(
-            egui::Button::new(
-                egui::RichText::new(label)
-                    .size(TYPE.body)
-                    .family(kit_theme::semibold())
-                    .color(palette.text),
-            )
-            .fill(palette.surface)
-            .stroke(egui::Stroke::new(1.0, palette.border_strong))
-            .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-            .min_size(egui::vec2(24.0, 24.0)),
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(W, 36.0), egui::Sense::hover());
+    let minus_rect = egui::Rect::from_min_size(rect.min, egui::vec2(18.0, 36.0));
+    let track_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 22.0, rect.top()),
+        egui::vec2(TRACK_W, 36.0),
+    );
+    let plus_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 126.0, rect.top()),
+        egui::vec2(18.0, 36.0),
+    );
+    let percent_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 150.0, rect.top()),
+        egui::vec2(44.0, 36.0),
+    );
+
+    let minus = ui
+        .interact(minus_rect, ui.id().with("zoom-out"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Zoom out (Ctrl+-)");
+    if minus.clicked() {
+        state.zoom = theme::step_zoom(state.zoom, false);
+        state.zoom_dirty = true;
+    }
+    let plus = ui
+        .interact(plus_rect, ui.id().with("zoom-in"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Zoom in (Ctrl++)");
+    if plus.clicked() {
+        state.zoom = theme::step_zoom(state.zoom, true);
+        state.zoom_dirty = true;
+    }
+    let percent = ui
+        .interact(
+            percent_rect,
+            ui.id().with("zoom-reset"),
+            egui::Sense::click(),
         )
-    })
-    .inner
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Display zoom — click to reset to 95% (Ctrl+0)");
+    if percent.clicked() {
+        state.zoom = theme::DESKTOP_ZOOM;
+        state.zoom_dirty = true;
+    }
+    let track = ui
+        .interact(
+            track_rect,
+            ui.id().with("zoom-slider"),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Display zoom — drag, or Ctrl++/Ctrl+-");
+
+    let mut displayed = state.zoom;
+    if track.dragged() {
+        if let Some(pos) = track.interact_pointer_pos() {
+            displayed = egui::emath::remap_clamp(pos.x, track_rect.x_range(), 0.80..=1.15);
+        }
+    }
+    if track.drag_stopped() {
+        let snapped = theme::snap_zoom(displayed);
+        if snapped != state.zoom {
+            state.zoom = snapped;
+            state.zoom_dirty = true;
+        }
+    }
+    if track.has_focus() {
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp)) {
+            state.zoom = theme::step_zoom(state.zoom, true);
+            state.zoom_dirty = true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown))
+        {
+            state.zoom = theme::step_zoom(state.zoom, false);
+            state.zoom_dirty = true;
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let cy = rect.center().y;
+        let thumb_x = egui::emath::remap_clamp(displayed, 0.80..=1.15, track_rect.x_range());
+        painter.hline(
+            egui::Rangef::new(track_rect.left(), thumb_x),
+            cy,
+            egui::Stroke::new(2.0, egui::Color32::from(palette.border_strong)),
+        );
+        painter.hline(
+            egui::Rangef::new(thumb_x, track_rect.right()),
+            cy,
+            egui::Stroke::new(2.0, egui::Color32::from(palette.border)),
+        );
+        if track.has_focus() {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(
+                    egui::pos2(track_rect.left(), cy - 7.0),
+                    egui::pos2(track_rect.right(), cy + 7.0),
+                ),
+                egui::CornerRadius::same(RADII.sm as u8),
+                egui::Stroke::new(1.5, egui::Color32::from(palette.accent_ink())),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let knob_center = egui::pos2(thumb_x, cy);
+        let knob_stroke = if track.hovered() || track.dragged() || track.has_focus() {
+            palette.accent_ink()
+        } else {
+            palette.border_strong
+        };
+        painter.circle_filled(knob_center, 4.0, egui::Color32::from(palette.surface));
+        painter.circle_stroke(
+            knob_center,
+            4.0,
+            egui::Stroke::new(1.0, egui::Color32::from(knob_stroke)),
+        );
+        let glyph = |r: egui::Rect, text: &str, hovered: bool| {
+            let ink = if hovered {
+                palette.text
+            } else {
+                palette.text_muted
+            };
+            painter.text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::new(TYPE.small, egui::FontFamily::Proportional),
+                egui::Color32::from(ink),
+            );
+        };
+        glyph(minus_rect, "−", minus.hovered());
+        glyph(plus_rect, "+", plus.hovered());
+        let percent_ink = if percent.hovered() {
+            palette.text
+        } else {
+            palette.text_muted
+        };
+        painter.text(
+            percent_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{:.0}%", state.zoom * 100.0),
+            egui::FontId::new(TYPE.status, kit_theme::numeric()),
+            egui::Color32::from(percent_ink),
+        );
+    }
 }
 
 /// Segmented control reused by the chart's reference-pane filter.
