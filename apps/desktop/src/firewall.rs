@@ -46,12 +46,17 @@ impl Snapshot {
     pub fn command(&self, port: u16, exe: &str) -> Option<String> {
         match self {
             Self::Unknown(Backend::Firewalld) => Some(format!(
-                "sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --reload"
+                "sudo firewall-cmd --permanent --add-port={port}/tcp --add-port=5353/udp && \
+                 sudo firewall-cmd --reload"
             )),
-            Self::Unknown(Backend::Ufw) => Some(format!("sudo ufw allow {port}/tcp")),
+            Self::Unknown(Backend::Ufw) => Some(format!(
+                "sudo ufw allow {port}/tcp && sudo ufw allow 5353/udp"
+            )),
             Self::Unknown(Backend::Defender) => Some(format!(
                 "netsh advfirewall firewall add rule name=\"DrOryx\" dir=in action=allow \
-                 program=\"{exe}\" enable=yes profile=private protocol=TCP localport={port}"
+                 program=\"{exe}\" enable=yes profile=private protocol=TCP localport={port} && \
+                 netsh advfirewall firewall add rule name=\"DrOryx Discovery\" dir=in action=allow \
+                 program=\"{exe}\" enable=yes profile=private protocol=UDP localport=5353"
             )),
             _ => None,
         }
@@ -192,6 +197,7 @@ mod platform {
                     "--permanent".to_owned(),
                     format!("--zone={zone}"),
                     format!("--add-port={port}/tcp"),
+                    "--add-port=5353/udp".to_owned(),
                 ],
             )?;
             elevate("firewall-cmd", &["--reload".to_owned()])?;
@@ -199,6 +205,7 @@ mod platform {
         }
         if ufw_enabled() {
             elevate("ufw", &["allow".to_owned(), format!("{port}/tcp")])?;
+            elevate("ufw", &["allow".to_owned(), "5353/udp".to_owned()])?;
             return Ok(Some(Backend::Ufw));
         }
         Ok(None)
@@ -285,18 +292,28 @@ mod platform {
     use super::{Backend, Snapshot};
 
     pub(super) fn probe(_port: u16) -> Snapshot {
-        let Ok(output) = Command::new("netsh")
-            .args(["advfirewall", "firewall", "show", "rule", "name=DrOryx"])
-            .output()
-        else {
-            return Snapshot::Unknown(Backend::Defender);
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        if output.status.success() && text.contains("DrOryx") && text.contains("Enabled: Yes") {
+        if rule_enabled("DrOryx") && rule_enabled("DrOryx Discovery") {
             Snapshot::Allowed(Backend::Defender)
         } else {
             Snapshot::Unknown(Backend::Defender)
         }
+    }
+
+    fn rule_enabled(name: &str) -> bool {
+        let Ok(output) = Command::new("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "show",
+                "rule",
+                &format!("name={name}"),
+            ])
+            .output()
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        output.status.success() && text.contains(name) && text.contains("Enabled: Yes")
     }
 
     pub(super) fn allow(port: u16) -> Result<Option<Backend>, String> {
@@ -306,10 +323,15 @@ mod platform {
             .into_owned();
         let program = format!("program=\"{}\"", exe.replace('"', "\"\""));
         let script = format!(
-            "Start-Process -FilePath netsh -Verb RunAs -Wait -ArgumentList \
+            "$ErrorActionPreference='Stop'; \
+             Start-Process -FilePath netsh -Verb RunAs -Wait -ArgumentList \
              @('advfirewall','firewall','add','rule','name=DrOryx','dir=in',\
              'action=allow','{program}','enable=yes','profile=private',\
-             'protocol=TCP','localport={port}')"
+             'protocol=TCP','localport={port}'); \
+             Start-Process -FilePath netsh -Verb RunAs -Wait -ArgumentList \
+             @('advfirewall','firewall','add','rule','name=DrOryx Discovery','dir=in',\
+             'action=allow','{program}','enable=yes','profile=private',\
+             'protocol=UDP','localport=5353')"
         );
         let output = Command::new("powershell")
             .args(["-NoProfile", "-Command", &script])
