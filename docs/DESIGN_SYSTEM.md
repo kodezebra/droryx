@@ -103,6 +103,8 @@ Reuse the existing tokens: spacing `2 / 4 / 8 / 12 / 16 / 24`, radii `8 / 12 / 1
 
 Density is a per-screen decision, never a per-widget one.
 
+**Overflow ownership.** Every container is exactly one of: fixed chrome (top bar, rail, status bar — content shrinks by priority, never scrolls or clips: hide secondary labels, shrink search to its floor, ellipsize chrome text with a tooltip), a scroll viewport (workspace, patient rail, quick drawer, command palette — content grows and scrolls inside, with the workspace salted per module so station switches land at the top), or growing content inside a scroll viewport (cards, tables). The status bar insets 16px at *both* edges. No text container insets less than 12px horizontally / 8px vertically. On the first frame the window shrinks (never grows) to 92% of the output if the window manager placed it larger, so the status bar can never start off-screen.
+
 ## 7. Focus, elevation, motion
 
 - Focus ring: 3px accent outline with a 2px offset; visible on every interactive element.
@@ -155,6 +157,7 @@ Visible label; placeholder is only an example. Yes / no / not asked is three rad
 - **Visit workspace** — persistent right panel: banner → allergy → visit lines → one sticky action. A split view, not a tab.
 - **Counter** — three fixed zones: serve list / selected items with amount due / actions. Avoid one long scrolling stack.
 - **Tab strip** — the POS `underline_tabs` pattern: one row of icon + word, baseline rule, tinted active cell, sliding accent underline, neutral hover, visible focus ring. Fixed, role-scoped destinations — no close, rename, reorder or tear-off.
+- **Header** — clinic name (ellipsizes with tooltip when long), compact left search `clamp(200, 34vw, 460)` at 40px, right-pinned cluster: secondary status label (hidden when narrow) then the Walk-in action. The search never spans the bar; the middle stays calm.
 - **Role scoping** — tabs and rail zones filtered by role; critical clinical flags are never filtered.
 - **Provenance** — appended rows are never silently edited; corrections are addenda or reversing rows with visible words.
 
