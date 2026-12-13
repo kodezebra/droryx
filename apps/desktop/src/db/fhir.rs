@@ -13,6 +13,7 @@
 #![allow(dead_code)]
 
 use super::{new_id, now};
+use crate::settings::{DEFAULT_DIASTOLIC_HIGH, DEFAULT_SYSTOLIC_HIGH, DEFAULT_TEMP_HIGH};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -787,7 +788,7 @@ pub fn backfill(conn: &Connection) -> Result<()> {
                         Some(n),
                         temp,
                         "°C",
-                        if n > 38.0 { "H" } else { "" },
+                        if n > DEFAULT_TEMP_HIGH { "H" } else { "" },
                         by,
                     )?;
                 }
@@ -804,7 +805,7 @@ pub fn backfill(conn: &Connection) -> Result<()> {
                         Some(s),
                         sys.trim(),
                         "mmHg",
-                        if s > 140.0 { "H" } else { "" },
+                        if s > DEFAULT_SYSTOLIC_HIGH { "H" } else { "" },
                         by,
                     )?;
                     add_observation(
@@ -817,7 +818,7 @@ pub fn backfill(conn: &Connection) -> Result<()> {
                         Some(d),
                         dia.trim(),
                         "mmHg",
-                        if d > 90.0 { "H" } else { "" },
+                        if d > DEFAULT_DIASTOLIC_HIGH { "H" } else { "" },
                         by,
                     )?;
                 }

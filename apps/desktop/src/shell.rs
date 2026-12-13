@@ -530,30 +530,21 @@ impl ClinicShell {
         ui.add_space(SPACING.sm);
         components::card(ui, |ui| {
             ui.label(components::semibold("Vitals & triage"));
-            let temp_warn = self
-                .state
-                .triage_temp
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| *value > 38.0)
-                .map(|_| "Fever threshold is 38.0 °C");
-            let sys_warn = self
-                .state
-                .triage_sys
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| *value > 140.0)
-                .map(|_| "High systolic pressure");
-            let dia_warn = self
-                .state
-                .triage_dia
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| *value > 90.0)
-                .map(|_| "High diastolic pressure");
+            let limits = self.state.settings.vitals();
+            let warnings = self.state.settings.vital_warnings(
+                &self.state.triage_temp,
+                &self.state.triage_sys,
+                &self.state.triage_dia,
+            );
+            let temp_warn = warnings
+                .temperature
+                .then(|| format!("High temperature · above {} °C", limits.temperature_high_c));
+            let sys_warn = warnings
+                .systolic
+                .then(|| format!("High systolic pressure · above {}", limits.systolic_high));
+            let dia_warn = warnings
+                .diastolic
+                .then(|| format!("High diastolic pressure · above {}", limits.diastolic_high));
 
             unit_input(
                 ui,
@@ -561,7 +552,7 @@ impl ClinicShell {
                 &mut self.state.triage_temp,
                 "37.2",
                 "°C",
-                temp_warn,
+                temp_warn.as_deref(),
                 ui.available_width() - 48.0,
             );
             ui.horizontal(|ui| {
@@ -574,7 +565,7 @@ impl ClinicShell {
                     &mut self.state.triage_sys,
                     "120",
                     "",
-                    sys_warn,
+                    sys_warn.as_deref(),
                     half,
                 );
                 ui.label("/");
@@ -584,7 +575,7 @@ impl ClinicShell {
                     &mut self.state.triage_dia,
                     "80",
                     "mmHg",
-                    dia_warn,
+                    dia_warn.as_deref(),
                     half,
                 );
             });
@@ -1078,6 +1069,7 @@ fn station_key(index: usize) -> Option<egui::Key> {
         6 => Some(egui::Key::F7),
         7 => Some(egui::Key::F8),
         8 => Some(egui::Key::F9),
+        9 => Some(egui::Key::F10),
         _ => None,
     }
 }
@@ -1093,6 +1085,7 @@ fn hotkey_label(key: egui::Key) -> &'static str {
         egui::Key::F7 => "F7",
         egui::Key::F8 => "F8",
         egui::Key::F9 => "F9",
+        egui::Key::F10 => "F10",
         _ => "",
     }
 }

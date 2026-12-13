@@ -16,6 +16,7 @@ pub enum ModuleId {
     Today,
     Chart,
     Services,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +227,7 @@ pub enum Station {
     Today,
     Chart,
     Services,
+    Settings,
 }
 
 impl Station {
@@ -240,6 +242,7 @@ impl Station {
             Self::Today => "Today",
             Self::Chart => "Chart",
             Self::Services => "Services",
+            Self::Settings => "Settings",
         }
     }
 
@@ -254,6 +257,7 @@ impl Station {
             Self::Today => "today",
             Self::Chart => "chart",
             Self::Services => "services",
+            Self::Settings => "settings",
         }
     }
 
@@ -267,6 +271,7 @@ impl Station {
             Self::Today => ModuleId::Today,
             Self::Chart => ModuleId::Chart,
             Self::Services => ModuleId::Services,
+            Self::Settings => ModuleId::Settings,
         }
     }
 
@@ -303,6 +308,7 @@ impl Station {
                 Self::Today,
                 Self::Chart,
                 Self::Services,
+                Self::Settings,
             ],
         }
     }
@@ -841,6 +847,7 @@ impl State {
         if temp.is_empty() && sys.is_empty() && dia.is_empty() && pulse.is_empty() {
             return Ok(());
         }
+        let vitals = self.settings.vitals();
         let conn = self.store.conn();
         if let Ok(value) = temp.parse::<f64>() {
             db::fhir::add_observation(
@@ -853,7 +860,11 @@ impl State {
                 Some(value),
                 &temp,
                 "°C",
-                if value > 38.0 { "H" } else { "" },
+                if value > vitals.temperature_high_c {
+                    "H"
+                } else {
+                    ""
+                },
                 &self.staff,
             )?;
         }
@@ -868,7 +879,11 @@ impl State {
                 Some(value),
                 &sys,
                 "mmHg",
-                if value > 140.0 { "H" } else { "" },
+                if value > vitals.systolic_high {
+                    "H"
+                } else {
+                    ""
+                },
                 &self.staff,
             )?;
         }
@@ -883,7 +898,11 @@ impl State {
                 Some(value),
                 &dia,
                 "mmHg",
-                if value > 90.0 { "H" } else { "" },
+                if value > vitals.diastolic_high {
+                    "H"
+                } else {
+                    ""
+                },
                 &self.staff,
             )?;
         }
@@ -1411,7 +1430,11 @@ impl State {
                     Some(value),
                     self.temperature.trim(),
                     "°C",
-                    if value > 38.0 { "H" } else { "" },
+                    if value > self.settings.vitals().temperature_high_c {
+                        "H"
+                    } else {
+                        ""
+                    },
                     &author,
                 )?;
             }
@@ -2249,6 +2272,7 @@ impl ModuleId {
             Self::Today,
             Self::Chart,
             Self::Services,
+            Self::Settings,
         ]
     }
 }
@@ -3207,6 +3231,47 @@ mod tests {
             .expect("query")
             .expect("present");
         assert_eq!(encounter.status, "completed");
+    }
+
+    #[test]
+    fn settings_is_owner_only() {
+        assert!(ModuleId::all_modules().contains(&ModuleId::Settings));
+        assert!(Station::for_role(Role::Owner).contains(&Station::Settings));
+        for role in [Role::Front, Role::Clinician, Role::Lab, Role::Pharmacy] {
+            assert!(
+                !Station::for_role(role).contains(&Station::Settings),
+                "settings is a configuration station, not a clinical one"
+            );
+        }
+    }
+
+    #[test]
+    fn configured_thresholds_change_the_saved_high_flag() {
+        let (mut state, _patient, _visit_id) = doctor_with_patient();
+        state.settings.vitals.systolic_high = 150.0;
+        let encounter = state.board[0].clone();
+        state.open_drawer(&encounter.id).expect("drawer");
+
+        state.triage_sys = "145".to_owned();
+        state.save_triage().expect("save");
+        let observations =
+            db::fhir::observations(state.store.conn(), &encounter.id, "vital-signs").expect("obs");
+        let sys = observations
+            .iter()
+            .find(|o| o.code == "BP_SYS")
+            .expect("systolic observation");
+        assert_eq!(sys.abnormal_flag, "", "145 is under the configured 150");
+
+        state.triage_sys = "151".to_owned();
+        state.save_triage().expect("save again");
+        let observations =
+            db::fhir::observations(state.store.conn(), &encounter.id, "vital-signs").expect("obs");
+        assert!(
+            observations
+                .iter()
+                .any(|o| o.code == "BP_SYS" && o.abnormal_flag == "H"),
+            "the configured threshold drives the saved flag"
+        );
     }
 
     fn create_test_patient(state: &mut State) -> String {
