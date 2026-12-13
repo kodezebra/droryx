@@ -79,6 +79,7 @@ impl ClinicShell {
         if !self.fonts_applied {
             theme::install_fonts(ui.ctx());
             theme::apply_zoom(ui.ctx(), self.state.zoom);
+            fit_window_to_output(ui.ctx());
             self.fonts_applied = true;
         }
         if self.state.theme_dirty {
@@ -230,11 +231,15 @@ impl ClinicShell {
             // the page. `auto_shrink(false)` keeps full-width boards and the
             // chart's two columns from narrowing when a scrollbar appears.
             egui::ScrollArea::vertical()
+                .id_salt(format!("workspace-{active:?}"))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     // `regions::workspace` already insets the center by
                     // xl/lg; adding a second inset here wasted 40px of
-                    // width. This frame owns no padding.
+                    // width. This frame owns no padding. The scroll area
+                    // is salted per module: switching stations lands at
+                    // that module's top (and restores its own offset when
+                    // you return), never mid-page inherited from another.
                     if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active) {
                         module.draw(ui, &mut self.state);
                     }
@@ -253,24 +258,47 @@ impl ClinicShell {
     fn top_bar_inner(&mut self, ui: &mut egui::Ui) {
         let palette = kit_theme::current(ui.ctx());
         ui.horizontal_centered(|ui| {
-            ui.label(components::semibold(self.state.settings.clinic_name()).size(TYPE.status));
-            let search_width = (ui.available_width() - 300.0).max(180.0);
+            ui.spacing_mut().item_spacing.x = SPACING.md;
+            // Clinic name is chrome, not a clinical identifier: it may
+            // ellipsize (with the full name on hover) before it can push
+            // the search off a narrow window.
+            let clinic_name = self.state.settings.clinic_name();
+            let name_font = egui::FontId::new(TYPE.status, kit_theme::semibold());
+            let shown_name = ellipsize(ui, clinic_name, name_font.clone(), 180.0);
+            let name_resp = ui.label(
+                egui::RichText::new(shown_name.clone())
+                    .font(name_font)
+                    .color(palette.text),
+            );
+            if shown_name != clinic_name {
+                name_resp.on_hover_text(clinic_name);
+            }
+            // Compact left search: a patient name/phone needs ~30 chars,
+            // not the whole bar. Width is a share of the window clamped
+            // to a 200px floor and 460px cap; the right cluster pins to
+            // the far edge and sheds its secondary label first when narrow.
+            let search_width = (ui.available_width() * 0.34).clamp(200.0, 460.0);
             components::search_field_sized(
                 ui,
                 &mut self.state.search,
-                "Find a patient or type a command  (Ctrl+K)",
+                "Find a patient…  Ctrl+K",
                 search_width,
                 40.0,
             );
-            if secondary_sized(ui, "＋ Walk-in", 112.0).clicked() {
-                self.state.show_new = true;
-                self.state.open_station(Station::Lobby);
-            }
-            ui.label(
-                egui::RichText::new("Local only · working")
-                    .size(TYPE.status)
-                    .color(palette.text_muted),
-            );
+            let show_local = ui.available_width() >= 300.0;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if secondary_sized(ui, "+ Walk-in", 112.0).clicked() {
+                    self.state.show_new = true;
+                    self.state.open_station(Station::Lobby);
+                }
+                if show_local {
+                    ui.label(
+                        egui::RichText::new("Local only · working")
+                            .size(TYPE.status)
+                            .color(palette.text_muted),
+                    );
+                }
+            });
         });
     }
 
@@ -616,17 +644,42 @@ impl ClinicShell {
             }
         }
         if let Some(notice) = self.state.notice.take() {
-            regions::status_item(
+            // Notices ellipsize (full text on hover) instead of pushing
+            // the right-hand tail off a narrow status bar.
+            let accent = kit_theme::current(ui.ctx()).accent;
+            let max_w = (ui.available_width() * 0.35).clamp(120.0, 360.0);
+            let shown = ellipsize(
                 ui,
-                Icon::CHECK,
                 &notice,
-                kit_theme::current(ui.ctx()).accent.into(),
+                egui::FontId::new(TYPE.status, egui::FontFamily::Proportional),
+                max_w,
             );
+            let truncated = shown != notice;
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACING.sm;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+                Icon::CHECK
+                    .image(18.0, egui::Color32::from(accent))
+                    .paint_at(ui, rect);
+                let resp = ui.label(
+                    egui::RichText::new(&shown)
+                        .size(TYPE.status)
+                        .color(egui::Color32::from(accent)),
+                );
+                if truncated {
+                    resp.on_hover_text(&notice);
+                }
+            });
         }
         // Word-style zoom control at the extreme right end: one custom
         // painted widget (see `zoom_control`) registered first in the
         // right-to-left tail so it lands flush to the edge, version after it.
         regions::status_end(ui, |ui| {
+            // Leading space in this right-to-left tail is the right-edge
+            // inset, mirroring the left cluster's 16px: the zoom percent
+            // never sits flush against the window edge.
+            ui.add_space(SPACING.lg);
             zoom_control(ui, &mut self.state);
             ui.add_space(SPACING.md);
             ui.label(
@@ -635,6 +688,52 @@ impl ClinicShell {
                     .weak(),
             );
         });
+    }
+}
+
+/// Truncate `text` with an ellipsis to fit `max_width` at `font`. Chrome
+/// labels only (clinic name, status notices) — clinical identifiers are
+/// never ellipsized. Callers keep the full string for a hover tooltip.
+fn ellipsize(ui: &egui::Ui, text: &str, font: egui::FontId, max_width: f32) -> String {
+    let measure = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    let ellipsis = "…";
+    let avail = (max_width - measure(ellipsis)).max(0.0);
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut candidate = out.clone();
+        candidate.push(ch);
+        if measure(&candidate) > avail {
+            break;
+        }
+        out = candidate;
+    }
+    format!("{out}{ellipsis}")
+}
+
+/// First-frame window fit: if the window manager placed the window larger
+/// than the output (half the status bar off-screen), shrink — never grow —
+/// it to 92% of the monitor. Runs once; afterwards the WM/user owns size.
+fn fit_window_to_output(ctx: &egui::Context) {
+    let (monitor, inner) = ctx.input(|i| {
+        let v = i.viewport();
+        (v.monitor_size, v.inner_rect)
+    });
+    if let (Some(m), Some(r)) = (monitor, inner) {
+        let max = egui::vec2(m.x * 0.92, m.y * 0.92);
+        if r.width() > max.x || r.height() > max.y {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                r.width().min(max.x),
+                r.height().min(max.y),
+            )));
+        }
     }
 }
 
