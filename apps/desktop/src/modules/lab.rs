@@ -1,4 +1,4 @@
-use super::{Module, chip_toggle, hint, quiet_button, status_badge, text_field};
+use super::{Module, chip_toggle, hint, primary_button, quiet_button, status_badge, text_field};
 use crate::state::{ModuleId, State};
 use egui_extras::{Column, TableBuilder};
 use ui_kit::components;
@@ -26,7 +26,7 @@ impl Module for Lab {
         );
 
         ui.horizontal(|ui| {
-            if components::primary_button(ui, "Serve next").clicked() {
+            if primary_button(ui, "Serve next").clicked() {
                 if let Err(e) = state.serve_next() {
                     state.notice = Some(e.to_string());
                 }
@@ -74,7 +74,7 @@ impl Module for Lab {
                     header.col(|ui| components::table_header(ui, ""));
                 })
                 .body(|body| {
-                    body.rows(44.0, queue.len(), |mut row| {
+                    body.rows(40.0, queue.len(), |mut row| {
                         let (visit_id, patient, line) = &queue[row.index()];
                         let pinned = state.pinned_visit.as_deref() == Some(visit_id.as_str());
                         let request_status = if pinned {
@@ -114,8 +114,7 @@ impl Module for Lab {
                             ui.horizontal(|ui| {
                                 match request_status.as_deref() {
                                     Some("in_progress") => {
-                                        if components::primary_button(ui, "Enter result").clicked()
-                                        {
+                                        if primary_button(ui, "Enter result").clicked() {
                                             if !pinned {
                                                 if let Err(e) = state.pin(visit_id) {
                                                     state.notice = Some(e.to_string());
@@ -140,7 +139,7 @@ impl Module for Lab {
                                                     .corner_radius(egui::CornerRadius::same(
                                                         RADII.sm as u8,
                                                     ))
-                                                    .min_size(egui::vec2(130.0, 44.0)),
+                                                    .min_size(egui::vec2(130.0, 40.0)),
                                             )
                                             .clicked()
                                         {
@@ -233,7 +232,7 @@ fn result_form(ui: &mut egui::Ui, state: &mut State, patient: &str, line: &crate
             }
         });
         ui.horizontal(|ui| {
-            if components::primary_button(ui, "Save result").clicked() {
+            if primary_button(ui, "Save result").clicked() {
                 if let Err(e) = state.save_lab_result(line) {
                     state.notice = Some(e.to_string());
                 }

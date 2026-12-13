@@ -71,7 +71,7 @@ impl Module for Today {
                         header.col(|ui| components::table_header(ui, ""));
                     })
                     .body(|body| {
-                        body.rows(44.0, shown.len(), |mut row| {
+                        body.rows(40.0, shown.len(), |mut row| {
                             let v = shown[row.index()];
                             row.col(|ui| {
                                 ui.label(components::numeric(format!("#{}", v.queue_no)));

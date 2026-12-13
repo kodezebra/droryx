@@ -61,7 +61,7 @@ pub(crate) fn text_field(
         ui.visuals_mut().widgets.inactive.bg_stroke =
             egui::Stroke::new(1.0, egui::Color32::from(palette.border_strong));
         ui.add_sized(
-            [width, 44.0],
+            [width, 40.0],
             egui::TextEdit::singleline(text)
                 .hint_text(hint)
                 .margin(egui::vec2(SPACING.sm, SPACING.sm)),
@@ -90,7 +90,7 @@ pub(crate) fn unit_input(
                 .scope(|ui| {
                     components::focus_ring(ui);
                     ui.add_sized(
-                        [width, 44.0],
+                        [width, 40.0],
                         egui::TextEdit::singleline(value)
                             .hint_text(hint)
                             .margin(egui::Margin::symmetric(SPACING.md as i8, SPACING.sm as i8)),
@@ -182,7 +182,7 @@ pub(crate) fn chip_toggle(ui: &mut egui::Ui, label: &str, active: bool) -> bool 
             }))
             .fill(fill)
             .corner_radius(egui::CornerRadius::same(u8::MAX))
-            .min_size(egui::vec2(0.0, 44.0)),
+            .min_size(egui::vec2(0.0, 38.0)),
         )
     })
     .inner
@@ -213,7 +213,30 @@ fn styled_button(
             .fill(fill)
             .stroke(stroke)
             .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-            .min_size(egui::vec2(width, 44.0)),
+            .min_size(egui::vec2(width, 40.0)),
+        )
+    })
+    .inner
+}
+
+/// The one filled primary action per view, at desktop density (40px):
+/// accent fill, ink derived by the palette, scoped focus ring. Preferred
+/// over ui-kit's 44px `primary_button` — this desk is mouse-first.
+pub(crate) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let palette = theme::current(ui.ctx());
+    ui.scope(|ui| {
+        components::focus_ring(ui);
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .size(TYPE.button)
+                    .family(theme::semibold())
+                    .color(palette.accent_text),
+            )
+            .fill(palette.accent)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+            .min_size(egui::vec2(0.0, 40.0)),
         )
     })
     .inner

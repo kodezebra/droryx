@@ -1,4 +1,7 @@
-use super::{Module, hint, progress_dots, quiet_button, secondary_sized, status_badge, text_field};
+use super::{
+    Module, hint, primary_button, progress_dots, quiet_button, secondary_sized, status_badge,
+    text_field,
+};
 use crate::db::fhir::Encounter;
 use crate::state::{ModuleId, State};
 use ui_kit::components;
@@ -32,9 +35,9 @@ impl Module for Queue {
                 &mut state.search,
                 "Name or phone",
                 search_width,
-                44.0,
+                40.0,
             );
-            if components::primary_button(ui, "+ New patient").clicked() {
+            if primary_button(ui, "+ New patient").clicked() {
                 state.toggle_new_patient();
             }
         });
@@ -51,7 +54,7 @@ impl Module for Queue {
                             text_field(ui, &mut state.new_age, "Age", 80.0);
                             text_field(ui, &mut state.new_sex, "Sex", 80.0);
                         });
-                        if components::primary_button(ui, "Next →").clicked() {
+                        if primary_button(ui, "Next →").clicked() {
                             if let Err(e) = state.wizard_next() {
                                 state.notice = Some(e.to_string());
                             }
@@ -69,7 +72,7 @@ impl Module for Queue {
                             if quiet_button(ui, "← Back").clicked() {
                                 state.wizard_prev();
                             }
-                            if components::primary_button(ui, "Next →").clicked() {
+                            if primary_button(ui, "Next →").clicked() {
                                 let _ = state.wizard_next();
                             }
                         });

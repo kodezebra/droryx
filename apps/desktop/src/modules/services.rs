@@ -1,6 +1,6 @@
 use super::{
-    Module, chip_toggle, danger_button, quiet_button, secondary_button, secondary_sized,
-    status_badge, text_field,
+    Module, chip_toggle, danger_button, primary_button, quiet_button, secondary_button,
+    secondary_sized, status_badge, text_field,
 };
 use crate::state::{ModuleId, Role, State};
 use egui_extras::{Column, TableBuilder};
@@ -37,7 +37,7 @@ impl Module for Services {
         );
         if owner {
             ui.add_space(SPACING.sm);
-            if components::primary_button(ui, "+ Add service").clicked() {
+            if primary_button(ui, "+ Add service").clicked() {
                 state.new_service();
             }
         }
@@ -60,7 +60,7 @@ impl Module for Services {
             &mut state.svc_list_query,
             "Search what you offer — e.g. CBC, Artemether",
             width,
-            44.0,
+            40.0,
         );
         if state.svc_list_query != list_before {
             state.svc_list_limit = 10;
@@ -107,7 +107,7 @@ impl Module for Services {
                         header.col(|ui| components::table_header(ui, ""));
                     })
                     .body(|body| {
-                        body.rows(44.0, visible.len(), |mut row| {
+                        body.rows(40.0, visible.len(), |mut row| {
                             let s = &visible[row.index()];
                             row.col(|ui| {
                                 ui.label(components::semibold(&s.name))
@@ -182,7 +182,7 @@ impl Module for Services {
                                                 egui::Color32::from(palette.border_strong),
                                             ))
                                             .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-                                            .min_size(egui::vec2(0.0, 44.0)),
+                                            .min_size(egui::vec2(0.0, 40.0)),
                                         );
                                         let clicked = resp.clicked();
                                         resp.on_hover_text(format!("Edit {}", s.name));
@@ -237,7 +237,7 @@ impl Module for Services {
             &mut state.svc_suggest_query,
             "Search tests or medicines — e.g. CBC, panadol",
             width,
-            44.0,
+            40.0,
         );
         if (
             state.svc_suggest_query.as_str(),
@@ -391,7 +391,7 @@ fn service_form(ui: &mut egui::Ui, state: &mut State) {
             "Save service".to_owned()
         };
         ui.horizontal(|ui| {
-            if components::primary_button(ui, &save_label).clicked() {
+            if primary_button(ui, &save_label).clicked() {
                 if let Err(e) = state.save_service() {
                     state.notice = Some(e.to_string());
                 }

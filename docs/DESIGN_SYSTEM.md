@@ -48,25 +48,25 @@ Chrome stays neutral so a status colour never reads as a brand colour. The brand
 
 | Role | Hex | Contrast on `surface` |
 |---|---|---|
-| `bg` / `surface` / `surface_alt` | `#F7F4EE` / `#FFFDF9` / `#EFE9DD` | — |
-| `text` / `text_muted` | `#181A17` / `#556052` | 17.24 / 6.50 |
-| `border` / `border_strong` | `#DED5C2` / `#5C6650` | 1.44 / 5.95 |
-| `accent` / `accent_text` | `#1B4332` / `#FFFFFF` | 11.08 (ink on fill) |
-| `accent_soft` | `#D6DCD5` | 1.37 (selection wash; `surface.mix(accent, 0.18)`) |
-| `success` | `#106B64` | 6.25 |
-| `warning` | `#984935` | 6.19 |
-| `danger` | `#B91C1C` | 6.37 |
+| `bg` / `surface` / `surface_alt` | `#F3F5F7` / `#FFFFFF` / `#EBEDF0` | — |
+| `text` / `text_muted` | `#111827` / `#4B5563` | 17.74 / 7.56 |
+| `border` / `border_strong` | `#D9DEE6` / `#667085` | 1.35 / 4.97 |
+| `accent` / `accent_text` | `#312E81` / `#FFFFFF` | 11.42 (ink on fill) |
+| `accent_soft` | `#DEDEEB` | 1.33 (selection wash; `surface.mix(accent, 0.16)`) |
+| `success` | `#065F46` | 7.68 |
+| `warning` | `#B03D2C` | 5.92 |
+| `danger` | `#B91C1C` | 6.47 |
 | `info` | `#075985` | 7.44 |
 
-Warm bone paper replaces sterile white; deep spruce (`#1B4332`) is the one brand accent. Terracotta is the warning role: pure `#C2593F` is only 4.31:1 on `surface`, so the ink-darkened step `#984935` carries every text and fill use, and pure terracotta is reserved for large decorative accents. `success` is shifted teal from the spruce so *Paid* never reads as a brand action; it is badge text only, never a fill.
+Nordic Mist: a cool-neutral canvas and white cards keep the day desk bright and low-glare; deep indigo (`#312E81`) is the one brand accent. Coral-ink is the warning role (pending, overdue, follow-up due): pure coral `#E15A46` is only 3.65:1 as text, so the ink-deepened step `#B03D2C` carries every text/fill use. `success` emerald is a full hue away from indigo and is badge text only, never a fill.
 
 All semantic colours clear 4.5:1 on `bg`, `surface` and `surface_alt`. `border` is a hairline; `border_strong` is for inputs and focusable controls.
 
 ### Dark
 
-`bg` `#101511`, `surface` `#1B221E`, `surface_alt` `#242E28`, `text` `#F2EFE6`, `text_muted` `#A9B8A4` (7.79 on `surface`), `border` `#33413A`, `border_strong` `#8A9A8B`, `accent` `#A3C4A8`, `accent_soft` `#333F37`, `success` `#5EEAD4`, `warning` `#E8A33D`, `danger` `#F87171`, `info` `#7DD3FC`.
+`bg` `#121722`, `surface` `#1C2334`, `surface_alt` `#262F45`, `text` `#EEF0F6`, `text_muted` `#A8B0C4` (7.22 on `surface`), `border` `#2E3852`, `border_strong` `#8B94AD`, `accent` `#A5B4FC`, `accent_soft` `#353D58`, `success` `#34D399`, `warning` `#FBBF24`, `danger` `#F87171`, `info` `#7DD3FC`.
 
-**`accent_text` is `#101511` in dark, not white.** White on `#A3C4A8` is 1.91:1; dark ink is 9.69:1. Derive the ink by contrast, never store white by hand.
+**`accent_text` is `#121722` in dark, not white.** White on `#A5B4FC` is ~2:1; dark ink is 8.99:1. Derive the ink by contrast, never store white by hand.
 
 ### Contrast
 
@@ -74,7 +74,7 @@ All semantic colours clear 4.5:1 on `bg`, `surface` and `surface_alt`. `border` 
 
 ### Status tints
 
-Badge background / ink pairs (tint = `surface` mixed 14% toward the ink, as `badge()` computes it): success `#DEE9E4`/`#106B64` (5.10), warning `#F1E4DE`/`#984935` (5.06), danger `#F5DEDA`/`#B91C1C` (5.04), info `#F0F9FF`/`#075985` (7.09). The word remains; the tint only reinforces.
+Badge background / ink pairs (tint = `surface` mixed 14% toward the ink, as `badge()` computes it): success `#DCE9E5`/`#065F46` (6.16), warning `#F4E4E1`/`#B03D2C` (~4.9), danger `#F5DEDF`/`#B91C1C` (5.08), info `#F0F9FF`/`#075985` (7.09). The word remains; the tint only reinforces.
 
 ## 5. Typography
 
@@ -89,7 +89,7 @@ The shipped pairing is **Plus Jakarta Sans** (static Regular/Medium/SemiBold ins
 | heading | 22px | 600 | section titles |
 | kpi / total | 30 / 34px | 700 | figures, amount due |
 
-Line-height 1.5; body text max ~70 characters; nothing below 13px. Never truncate a name, dose, drug strength or identifier.
+Line-height 1.5; body text max ~70 characters; nothing below 13px. Never truncate a name, dose, drug strength or identifier. The product renders at a fixed desktop zoom of 0.92 (`DESKTOP_ZOOM` in `theme.rs`): nominal sizes above are unchanged, perceived size drops ~8% (body reads ~14.7px), which buys table density without breaching any floor in points.
 
 ## 6. Space, radius, density
 
@@ -99,7 +99,7 @@ Reuse the existing tokens: spacing `2 / 4 / 8 / 12 / 16 / 24`, radii `8 / 12 / 1
 |---|---|---|
 | Compact | 32px | list rows only |
 | Comfortable | 40px | standard rows and fields |
-| Touch floor | 44px | every action, including inline row buttons |
+| Desktop action | 40px buttons / 38px chips and inline row actions | every action; the desk is mouse-first, so the old 44px touch floor is retired in favour of density (see Typography zoom) |
 
 Density is a per-screen decision, never a per-widget one.
 
