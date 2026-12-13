@@ -1518,6 +1518,17 @@ impl State {
         if let Some(draft_id) = self.draft_id.take() {
             db::consume_consult_draft(conn, &draft_id)?;
         }
+        // The consultation is the doctor's own work: signing delivers it here
+        // instead of leaving a cashier's "Done" as the only way to close it.
+        // Tests and drugs stay open, so they still keep the visit on the board.
+        let consult_ids: Vec<String> = db::lines(conn, &encounter.visit_id)?
+            .into_iter()
+            .filter(|line| line.kind == "consultation" && line.delivered_at.is_none())
+            .map(|line| line.id)
+            .collect();
+        for id in consult_ids {
+            db::mark_delivered(conn, &id, &author)?;
+        }
         self.committed_orders.clear();
         // Signing no longer forces the encounter anywhere: the Lab and
         // Pharmacy queues are derived from the unfinished lines themselves,
@@ -1525,6 +1536,7 @@ impl State {
         self.clear_consult_form();
         self.refresh()?;
         self.notice = Some("Signed · tests and medicine are in their queues".to_owned());
+        self.maybe_complete_visit()?;
         Ok(())
     }
 
@@ -1618,6 +1630,9 @@ impl State {
         } else {
             format!("Result saved · {} · {flag}", line.name)
         });
+        // Filing the result can be the last delivery on the visit. Without
+        // this check the encounter stays "doctor" with no work left to do.
+        self.maybe_complete_visit()?;
         Ok(())
     }
 
@@ -1857,7 +1872,12 @@ impl State {
             self.notice = Some(format!("Given · {}", line.name));
             self.maybe_complete_visit()?;
         } else {
+            // A legacy drug line has no quantity snapshot, so one give closes
+            // it. It must close the visit like any other delivered line.
+            db::mark_delivered(self.store.conn(), &line.id, &self.staff)?;
+            self.refresh()?;
             self.notice = Some(format!("Given · {}", line.name));
+            self.maybe_complete_visit()?;
         }
         Ok(())
     }
@@ -3071,6 +3091,122 @@ mod tests {
             .find(|l| l.kind == "drug")
             .expect("drug line");
         assert_eq!(line.quantity_given, 0, "nothing was given");
+    }
+
+    #[test]
+    fn signing_a_consult_only_visit_completes_it() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.complaint = "Fever".to_owned();
+        state.sign_consult().expect("sign");
+
+        let lines = db::lines(state.store.conn(), &visit_id).expect("lines");
+        assert_eq!(lines.len(), 1, "only the free consultation was ordered");
+        assert!(
+            lines[0].delivered_at.is_some(),
+            "signing delivers the doctor's own line"
+        );
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(encounter.status, "completed");
+        assert!(state.board.iter().all(|e| e.visit_id != visit_id));
+    }
+
+    #[test]
+    fn signing_delivers_the_consult_without_a_counter_done() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.add_order("svc-malaria").expect("lab");
+        state.add_order("svc-artemether").expect("drug");
+        state.sign_consult().expect("sign");
+
+        let lines = db::lines(state.store.conn(), &visit_id).expect("lines");
+        let consult = lines
+            .iter()
+            .find(|line| line.kind == "consultation")
+            .expect("consult line");
+        assert!(
+            consult.delivered_at.is_some(),
+            "the consult no longer waits for a cashier's Done"
+        );
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(
+            encounter.status, "doctor",
+            "the test and the drug still keep the visit open"
+        );
+        assert_eq!(state.lab_queue().len(), 1);
+        assert_eq!(state.pharmacy_queue().len(), 1);
+    }
+
+    #[test]
+    fn a_final_lab_result_closes_the_visit() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        state.add_order("svc-malaria").expect("lab");
+        state.sign_consult().expect("sign");
+
+        file_lab_result(&mut state, &visit_id, "Negative", "");
+
+        let lines = db::lines(state.store.conn(), &visit_id).expect("lines");
+        assert!(
+            lines.iter().all(|line| line.delivered_at.is_some()),
+            "every line is delivered"
+        );
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(
+            encounter.status, "completed",
+            "filing the last line must close the encounter"
+        );
+    }
+
+    #[test]
+    fn a_legacy_drug_line_without_quantity_still_closes_the_visit() {
+        let (mut state, _patient, visit_id) = doctor_with_patient();
+        let service = db::service_by_id(state.store.conn(), "svc-artemether")
+            .expect("service")
+            .expect("present");
+        db::add_line_full(
+            state.store.conn(),
+            &visit_id,
+            &service,
+            "Dr A",
+            "this_visit",
+            "",
+            "",
+            0,
+        )
+        .expect("legacy drug line");
+        state.sign_consult().expect("sign");
+
+        state.open_station(Station::Counter);
+        let drug = state
+            .lines
+            .iter()
+            .find(|line| line.kind == "drug")
+            .cloned()
+            .expect("drug line");
+        state.selected = vec![drug.id.clone()];
+        state.tender = "3500".to_owned();
+        state.take_payment().expect("pay");
+        let drug = state
+            .lines
+            .iter()
+            .find(|line| line.kind == "drug")
+            .cloned()
+            .expect("drug line");
+        state.give_medicine(&drug).expect("give");
+
+        let lines = db::lines(state.store.conn(), &visit_id).expect("lines");
+        assert!(
+            lines.iter().all(|line| line.delivered_at.is_some()),
+            "the zero-quantity drug line is delivered"
+        );
+        let encounter = db::fhir::encounter_by_visit(state.store.conn(), &visit_id)
+            .expect("query")
+            .expect("present");
+        assert_eq!(encounter.status, "completed");
     }
 
     fn create_test_patient(state: &mut State) -> String {
