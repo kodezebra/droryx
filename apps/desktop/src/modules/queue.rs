@@ -1,6 +1,6 @@
 use super::{
-    Module, hint, primary_button, progress_dots, quiet_button, secondary_sized, status_badge,
-    text_field,
+    Module, chip_toggle, hint, primary_button, progress_dots, quiet_button, secondary_sized,
+    status_badge, text_field,
 };
 use crate::db::fhir::Encounter;
 use crate::state::{ModuleId, State};
@@ -65,12 +65,63 @@ impl Module for Queue {
                         // Clamped to the center: a fixed 420px field pushed
                         // past the right edge on narrow windows.
                         let allergies_width = 420.0_f32.min(ui.available_width());
-                        text_field(
+                        components::field_label(ui, "Allergies (none if blank)");
+                        let resp = components::search_field_sized(
                             ui,
-                            &mut state.new_allergies,
-                            "Allergies (leave blank if none)",
+                            &mut state.allergy_query,
+                            "Type an allergy — penicillin, peanuts, latex…",
                             allergies_width,
+                            40.0,
                         );
+                        if resp.changed() {
+                            state.refresh_allergy_hits();
+                        }
+                        let suggestions: Vec<_> =
+                            state.allergy_hits.iter().take(8).cloned().collect();
+                        ui.horizontal_wrapped(|ui| {
+                            for hit in suggestions {
+                                let selected = state
+                                    .selected_allergens
+                                    .iter()
+                                    .any(|entry| entry.code == hit.code);
+                                if chip_toggle(ui, &hit.name, selected) {
+                                    state.toggle_allergen(&hit);
+                                }
+                            }
+                        });
+                        if let Some(hit) = state.allergy_hits.first() {
+                            if !hit.synonyms.is_empty() {
+                                let short: String = hit.synonyms.chars().take(70).collect();
+                                components::caption(
+                                    ui,
+                                    &format!("{} · also: {short}", hit.category),
+                                );
+                            }
+                        }
+                        if !state.selected_allergens.is_empty() {
+                            components::caption(ui, "Recorded allergies:");
+                            for hit in state.selected_allergens.clone() {
+                                ui.horizontal_wrapped(|ui| {
+                                    status_badge(ui, &hit.name);
+                                    if components::icon_button(ui, Icon::CLOSE, 38.0)
+                                        .on_hover_text(format!("Remove {}", hit.name))
+                                        .clicked()
+                                    {
+                                        state.remove_allergen(&hit.code);
+                                    }
+                                });
+                            }
+                        }
+                        let changed = text_field(
+                            ui,
+                            &mut state.allergy_other,
+                            "Other allergy not listed",
+                            allergies_width,
+                        )
+                        .changed();
+                        if changed {
+                            state.set_allergy_other(state.allergy_other.clone());
+                        }
                         ui.horizontal(|ui| {
                             if quiet_button(ui, "← Back").clicked() {
                                 state.wizard_prev();

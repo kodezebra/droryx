@@ -373,6 +373,13 @@ pub struct State {
     pub new_age: String,
     pub new_sex: String,
     pub new_allergies: String,
+    /// Structured allergy entry: type-ahead over the canonical vocabulary.
+    /// `new_allergies` stays the persisted comma-joined string, so existing
+    /// patient rows and every allergy badge need no schema change.
+    pub allergy_query: String,
+    pub allergy_hits: Vec<crate::db::terminology::AllergenHit>,
+    pub selected_allergens: Vec<crate::db::terminology::AllergenHit>,
+    pub allergy_other: String,
     pub show_new: bool,
     pub complaint: String,
     pub bp: String,
@@ -507,6 +514,10 @@ impl State {
             new_age: String::new(),
             new_sex: String::new(),
             new_allergies: String::new(),
+            allergy_query: String::new(),
+            allergy_hits: Vec::new(),
+            selected_allergens: Vec::new(),
+            allergy_other: String::new(),
             show_new: false,
             complaint: String::new(),
             bp: String::new(),
@@ -1036,7 +1047,7 @@ impl State {
         self.new_phone.clear();
         self.new_age.clear();
         self.new_sex.clear();
-        self.new_allergies.clear();
+        self.clear_allergy_draft();
         self.show_new = false;
         self.pin(&visit.id)?;
         self.notice = Some(format!(
@@ -1165,21 +1176,27 @@ impl State {
         let Some(service) = self.services.iter().find(|s| s.id == service_id).cloned() else {
             return Ok(());
         };
-        if service.requires_prescription
-            && service.kind == "drug"
-            && self
-                .pinned_patient
-                .as_ref()
-                .is_some_and(|patient| !patient.allergies.is_empty())
-        {
+        if service.kind == "drug" {
             let allergies = self
                 .pinned_patient
                 .as_ref()
                 .map(|patient| patient.allergies.as_str())
                 .unwrap_or("");
-            self.notice = Some(format!(
-                "Check allergy: {allergies} · order anyway with prescriber"
-            ));
+            if !allergies.trim().is_empty() {
+                // Advisory only: name the specific allergen when the formulary
+                // crosswalk knows it, otherwise fall back to the raw record.
+                let conflict = self
+                    .terminology
+                    .allergy_conflict(&service.id, allergies)
+                    .or_else(|| self.terminology.allergy_conflict(&service.name, allergies));
+                self.notice = Some(match conflict {
+                    Some(allergen) => format!(
+                        "Allergy: {allergen} · {} · order anyway with prescriber",
+                        service.name
+                    ),
+                    None => format!("Check allergy: {allergies} · order anyway with prescriber"),
+                });
+            }
         }
         let quantity = 3 * 7;
         let is_drug = service.kind == "drug";
@@ -1202,6 +1219,62 @@ impl State {
         });
         self.order_query.clear();
         Ok(())
+    }
+
+    /// Refresh the allergy type-ahead suggestions from the draft query.
+    pub fn refresh_allergy_hits(&mut self) {
+        let query = self.allergy_query.clone();
+        self.allergy_hits = self
+            .terminology
+            .search_allergens(&query, 8)
+            .unwrap_or_default();
+    }
+
+    pub fn toggle_allergen(&mut self, hit: &crate::db::terminology::AllergenHit) {
+        if let Some(index) = self
+            .selected_allergens
+            .iter()
+            .position(|entry| entry.code == hit.code)
+        {
+            self.selected_allergens.remove(index);
+        } else {
+            self.selected_allergens.push(hit.clone());
+        }
+        self.allergy_query.clear();
+        self.sync_allergy_text();
+    }
+
+    pub fn remove_allergen(&mut self, code: &str) {
+        self.selected_allergens.retain(|entry| entry.code != code);
+        self.sync_allergy_text();
+    }
+
+    pub fn set_allergy_other(&mut self, value: String) {
+        self.allergy_other = value;
+        self.sync_allergy_text();
+    }
+
+    fn sync_allergy_text(&mut self) {
+        let mut parts: Vec<String> = self
+            .selected_allergens
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        let other = self.allergy_other.trim();
+        if !other.is_empty() {
+            parts.push(other.to_owned());
+        }
+        self.new_allergies = parts.join(", ");
+    }
+
+    /// The advisory warning shown when a drug is about to be given.
+    pub fn allergy_conflict(&self, drug_label: &str) -> Option<String> {
+        let allergies = self
+            .pinned_patient
+            .as_ref()
+            .map(|patient| patient.allergies.as_str())
+            .unwrap_or("");
+        self.terminology.allergy_conflict(drug_label, allergies)
     }
 
     pub fn remove_order(&mut self, index: usize) {
@@ -1239,7 +1312,15 @@ impl State {
         self.new_phone.clear();
         self.new_age.clear();
         self.new_sex.clear();
+        self.clear_allergy_draft();
+    }
+
+    fn clear_allergy_draft(&mut self) {
         self.new_allergies.clear();
+        self.allergy_query.clear();
+        self.allergy_hits.clear();
+        self.selected_allergens.clear();
+        self.allergy_other.clear();
     }
 
     /// Escape and Next patient close an open form and drop its draft. A
@@ -1261,6 +1342,7 @@ impl State {
             self.close_forms();
         } else {
             self.clear_new_patient_form();
+            self.refresh_allergy_hits();
             self.show_new = true;
         }
     }
