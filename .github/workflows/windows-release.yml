@@ -24,13 +24,13 @@ jobs:
       - name: Build the desktop binary
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Name the binary after its tag
+      - name: Give the binary its installer name
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $tag = if ($env:TAG -match '^droryx-v') { $env:TAG } else { 'droryx-manual' }
-          $asset = "$tag-windows-x86_64.exe"
+          $version = if ($env:TAG -match '^droryx-v(.+)$') { $Matches[1] } else { '0.1.0' }
+          $asset = "DrOryx-Setup-$version.exe"
           Copy-Item target/x86_64-pc-windows-msvc/release/desktop.exe $asset
           "ASSET=$asset" >> $env:GITHUB_ENV
 
