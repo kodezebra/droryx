@@ -1,7 +1,9 @@
-use super::{Module, status_badge};
+use super::{Module, secondary_button, status_badge};
 use crate::state::{ModuleId, State};
+use egui_extras::{Column, TableBuilder};
 use ui_kit::components;
 use ui_kit::icons::Icon;
+use ui_kit::tokens::SPACING;
 use ui_shell::egui;
 
 pub struct Chart;
@@ -34,7 +36,7 @@ impl Module for Chart {
                 super::status_badge(ui, &format!("ALLERGY: {}", patient.allergies));
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(SPACING.md);
 
         let visits: Vec<_> = state
             .visits
@@ -44,19 +46,44 @@ impl Module for Chart {
             .collect();
         components::section_title(ui, &format!("Past visits ({})", visits.len()));
         components::card(ui, |ui| {
-            for v in visits {
-                ui.horizontal(|ui| {
-                    ui.label(components::numeric(format!("#{}", v.queue_no)));
-                    ui.label(crate::db::day_label(v.opened_at));
-                    status_badge(ui, &v.status);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Open").clicked() {
-                            if let Err(e) = state.pin(&v.id) {
-                                state.notice = Some(e.to_string());
-                            }
-                        }
+            if visits.is_empty() {
+                components::caption(ui, "No past visits recorded.");
+            } else {
+                TableBuilder::new(ui)
+                    .id_salt("chart_visits")
+                    .striped(true)
+                    .resizable(false)
+                    .column(Column::initial(64.0).at_least(48.0))
+                    .column(Column::initial(140.0).at_least(110.0))
+                    .column(Column::remainder())
+                    .column(Column::initial(96.0).at_least(88.0))
+                    .header(32.0, |mut header| {
+                        header.col(|ui| components::table_header(ui, "#"));
+                        header.col(|ui| components::table_header(ui, "Date"));
+                        header.col(|ui| components::table_header(ui, "Status"));
+                        header.col(|ui| components::table_header(ui, ""));
+                    })
+                    .body(|body| {
+                        body.rows(44.0, visits.len(), |mut row| {
+                            let v = &visits[row.index()];
+                            row.col(|ui| {
+                                ui.label(components::numeric(format!("#{}", v.queue_no)));
+                            });
+                            row.col(|ui| {
+                                ui.label(crate::db::day_label(v.opened_at));
+                            });
+                            row.col(|ui| {
+                                status_badge(ui, &v.status);
+                            });
+                            row.col(|ui| {
+                                if secondary_button(ui, "Open").clicked() {
+                                    if let Err(e) = state.pin(&v.id) {
+                                        state.notice = Some(e.to_string());
+                                    }
+                                }
+                            });
+                        });
                     });
-                });
             }
         });
 
@@ -87,7 +114,7 @@ impl Module for Chart {
             }
             let notes = crate::db::notes(state.store.conn(), &visit_id).unwrap_or_default();
             if !notes.is_empty() {
-                ui.add_space(10.0);
+                ui.add_space(SPACING.md);
                 components::section_title(ui, "Notes");
                 components::card(ui, |ui| {
                     for note in notes {

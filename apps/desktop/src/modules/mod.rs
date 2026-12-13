@@ -12,7 +12,7 @@ use crate::state::{ModuleId, State, Station};
 use ui_kit::components;
 use ui_kit::icons::Icon;
 use ui_kit::theme;
-use ui_kit::tokens::SPACING;
+use ui_kit::tokens::{RADII, SPACING, TYPE};
 use ui_shell::egui;
 
 pub trait Module {
@@ -55,8 +55,11 @@ pub(crate) fn text_field(
     hint: &str,
     width: f32,
 ) -> egui::Response {
+    let palette = theme::current(ui.ctx());
     ui.scope(|ui| {
         components::focus_ring(ui);
+        ui.visuals_mut().widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, egui::Color32::from(palette.border_strong));
         ui.add_sized(
             [width, 44.0],
             egui::TextEdit::singleline(text)
@@ -87,10 +90,10 @@ pub(crate) fn unit_input(
                 .scope(|ui| {
                     components::focus_ring(ui);
                     ui.add_sized(
-                        [width, 38.0],
+                        [width, 44.0],
                         egui::TextEdit::singleline(value)
                             .hint_text(hint)
-                            .margin(egui::Margin::symmetric(10, 8)),
+                            .margin(egui::Margin::symmetric(SPACING.md as i8, SPACING.sm as i8)),
                     )
                 })
                 .inner;
@@ -103,7 +106,7 @@ pub(crate) fn unit_input(
             };
             ui.painter().rect_stroke(
                 response.rect.expand(1.0),
-                egui::CornerRadius::same(6),
+                egui::CornerRadius::same(RADII.sm as u8),
                 egui::Stroke::new(
                     if response.has_focus() { 1.5 } else { 1.0 },
                     egui::Color32::from(ink),
@@ -116,7 +119,7 @@ pub(crate) fn unit_input(
             if let Some(message) = warning {
                 ui.label(
                     egui::RichText::new(message)
-                        .size(11.5)
+                        .size(TYPE.small)
                         .color(egui::Color32::from(ink)),
                 );
             }
@@ -146,7 +149,7 @@ pub(crate) fn progress_dots(ui: &mut egui::Ui, step: usize, labels: &[&str]) {
             };
             ui.label(
                 egui::RichText::new(format!("{mark} {label}"))
-                    .size(13.0)
+                    .size(TYPE.small)
                     .color(egui::Color32::from(ink)),
             );
             if index + 1 < labels.len() {
@@ -169,26 +172,122 @@ pub(crate) fn chip_toggle(ui: &mut egui::Ui, label: &str, active: bool) -> bool 
     } else {
         ui.visuals().widgets.inactive.bg_fill
     };
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).size(13.0).color(if active {
-            egui::Color32::from(palette.accent_ink())
-        } else {
-            egui::Color32::from(palette.text)
-        }))
-        .fill(fill)
-        .corner_radius(egui::CornerRadius::same(16)),
-    )
+    ui.scope(|ui| {
+        components::focus_ring(ui);
+        ui.add(
+            egui::Button::new(egui::RichText::new(text).size(TYPE.small).color(if active {
+                egui::Color32::from(palette.accent_ink())
+            } else {
+                egui::Color32::from(palette.text)
+            }))
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(u8::MAX))
+            .min_size(egui::vec2(0.0, 44.0)),
+        )
+    })
+    .inner
     .clicked()
+}
+
+/// Local button kit. `ui-kit` owns the primary action; everything else in
+/// the product goes through these so no screen invents a bare `egui::Button`
+/// with a sub-44px height or an off-palette fill. Every action is 44px tall
+/// (the touch floor); rows are 44px too because the button is the row.
+fn styled_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+    ink: egui::Color32,
+) -> egui::Response {
+    ui.scope(|ui| {
+        components::focus_ring(ui);
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .size(TYPE.button)
+                    .family(theme::semibold())
+                    .color(ink),
+            )
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+            .min_size(egui::vec2(width, 44.0)),
+        )
+    })
+    .inner
+}
+
+/// Outlined secondary action: surface fill, strong border, text ink.
+pub(crate) fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let palette = theme::current(ui.ctx());
+    styled_button(
+        ui,
+        label,
+        0.0,
+        egui::Color32::from(palette.surface),
+        egui::Stroke::new(1.0, egui::Color32::from(palette.border_strong)),
+        egui::Color32::from(palette.text),
+    )
+}
+
+/// Secondary action at a fixed width (header actions, full-width rows).
+pub(crate) fn secondary_sized(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
+    let palette = theme::current(ui.ctx());
+    styled_button(
+        ui,
+        label,
+        width,
+        egui::Color32::from(palette.surface),
+        egui::Stroke::new(1.0, egui::Color32::from(palette.border_strong)),
+        egui::Color32::from(palette.text),
+    )
+}
+
+/// Text-only action for Back / Cancel / Close: present, but never competing
+/// with the one primary action on the view.
+pub(crate) fn quiet_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let palette = theme::current(ui.ctx());
+    styled_button(
+        ui,
+        label,
+        0.0,
+        egui::Color32::TRANSPARENT,
+        egui::Stroke::NONE,
+        egui::Color32::from(palette.accent_ink()),
+    )
+}
+
+/// Named-verb danger action (Waive): danger outline and ink on surface, so
+/// it reads as consequential without becoming a second filled primary.
+pub(crate) fn danger_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let palette = theme::current(ui.ctx());
+    styled_button(
+        ui,
+        label,
+        0.0,
+        egui::Color32::from(palette.surface),
+        egui::Stroke::new(1.0, egui::Color32::from(palette.danger)),
+        egui::Color32::from(palette.danger),
+    )
 }
 
 /// Status is a word first; colour only reinforces it.
 pub(crate) fn status_badge(ui: &mut egui::Ui, word: &str) {
     let palette = theme::current(ui.ctx());
-    let color = match word {
-        "Paid ✓" | "No charge" | "Done" => palette.success,
-        "To pay" | "Part paid" | "Waiting" => palette.warning,
-        "Waived" | "On account" => palette.accent,
-        _ => palette.text_muted,
+    // Safety words are danger in every module, never the neutral fallthrough:
+    // an allergy or an expired drug must not render as quiet metadata.
+    let color = if word.starts_with("ALLERGY") || word.starts_with("Expired") {
+        palette.danger
+    } else {
+        match word {
+            "Paid ✓" | "No charge" | "Done" => palette.success,
+            "To pay" | "Part paid" | "Waiting" => palette.warning,
+            // Waived / On account are payment states, not brand actions:
+            // the accent fill is reserved for the one primary button.
+            _ => palette.text_muted,
+        }
     };
     components::badge(ui, word, color);
 }
@@ -208,8 +307,8 @@ pub(crate) fn result_callout(ui: &mut egui::Ui, state: &mut State, observation: 
     egui::Frame::NONE
         .fill(egui::Color32::from(tint))
         .stroke(egui::Stroke::new(1.0, egui::Color32::from(ink)))
-        .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(10, 10))
+        .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+        .inner_margin(egui::Margin::symmetric(SPACING.md as i8, SPACING.md as i8))
         .show(ui, |ui| {
             ui.label(components::semibold(word).color(egui::Color32::from(ink)));
             let mut detail = observation.display_name.clone();
@@ -222,10 +321,7 @@ pub(crate) fn result_callout(ui: &mut egui::Ui, state: &mut State, observation: 
                 detail.push_str(&observation.unit);
             }
             ui.label(egui::RichText::new(detail).color(egui::Color32::from(palette.text)));
-            if ui
-                .add_sized([150.0, 36.0], egui::Button::new("Review in Labs"))
-                .clicked()
-            {
+            if secondary_sized(ui, "Review in Labs", 150.0).clicked() {
                 state.chart_tab = 1;
                 if state.stations().contains(&Station::Doctor) {
                     state.open(ModuleId::Consult);
@@ -255,7 +351,7 @@ pub(crate) fn hint(ui: &mut egui::Ui, key: &'static str, text: &str, state: &mut
         ui.horizontal_wrapped(|ui| {
             ui.label(components::semibold("First time here:"));
             ui.label(text);
-            if ui.button("Got it").clicked() {
+            if quiet_button(ui, "Got it").clicked() {
                 state.hints.insert(key);
             }
         });

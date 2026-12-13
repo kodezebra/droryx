@@ -1,4 +1,4 @@
-use crate::modules::{self, Module, unit_input};
+use crate::modules::{self, Module, quiet_button, secondary_sized, unit_input};
 use crate::state::{ModuleId, State, Station};
 use crate::theme;
 use std::path::PathBuf;
@@ -119,7 +119,7 @@ impl ClinicShell {
 
         regions::status(ui, |ui| self.status(ui));
         egui::Panel::top("clinic_topbar")
-            .exact_size(44.0)
+            .exact_size(52.0)
             .show(ui, |ui| self.top_bar(ui));
 
         // One navigation mechanism: the station rail. The top bar only holds
@@ -178,36 +178,37 @@ impl ClinicShell {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // Inset the center content so screens never sit flush
-                    // against the panel edges.
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.md as i8))
-                        .show(ui, |ui| {
-                            if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active)
-                            {
-                                module.draw(ui, &mut self.state);
-                            }
-                        });
+                    // `regions::workspace` already insets the center by
+                    // xl/lg; adding a second inset here wasted 40px of
+                    // width. This frame owns no padding.
+                    if let Some(module) = self.modules.iter_mut().find(|m| m.id() == active) {
+                        module.draw(ui, &mut self.state);
+                    }
                 });
         });
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        // Panel inset: 16px horizontal so the clinic name never sits flush
+        // against the station rail, 4px vertical inside the 52px bar.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.xs as i8))
+            .show(ui, |ui| self.top_bar_inner(ui));
+    }
+
+    fn top_bar_inner(&mut self, ui: &mut egui::Ui) {
         let palette = kit_theme::current(ui.ctx());
         ui.horizontal_centered(|ui| {
             ui.label(components::semibold(self.state.settings.clinic_name()).size(TYPE.status));
-            let search_width = (ui.available_width() - 280.0).max(180.0);
+            let search_width = (ui.available_width() - 300.0).max(180.0);
             components::search_field_sized(
                 ui,
                 &mut self.state.search,
                 "Find a patient or type a command  (Ctrl+K)",
                 search_width,
-                36.0,
+                44.0,
             );
-            if ui
-                .add_sized([112.0, 36.0], egui::Button::new("＋ Walk-in"))
-                .clicked()
-            {
+            if secondary_sized(ui, "＋ Walk-in", 112.0).clicked() {
                 self.state.show_new = true;
                 self.state.open_station(Station::Lobby);
             }
@@ -220,6 +221,13 @@ impl ClinicShell {
     }
 
     fn patient_rail(&mut self, ui: &mut egui::Ui) {
+        // Panel inset (16h/12v) matching the workspace gutter language.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.md as i8))
+            .show(ui, |ui| self.patient_rail_inner(ui));
+    }
+
+    fn patient_rail_inner(&mut self, ui: &mut egui::Ui) {
         ui.add_space(SPACING.sm);
         components::section_title(ui, "Visit workspace");
         let Some(patient) = self.state.pinned_patient.clone() else {
@@ -382,15 +390,18 @@ impl ClinicShell {
                 }
             }
         }
-        ui.add_sized(
-            [ui.available_width(), 44.0],
-            egui::Button::new("Next patient"),
-        )
-        .clicked()
-        .then(|| self.state.next_patient());
+        if secondary_sized(ui, "Next patient", ui.available_width()).clicked() {
+            self.state.next_patient();
+        }
     }
 
     fn quick_drawer(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.md as i8))
+            .show(ui, |ui| self.quick_drawer_inner(ui));
+    }
+
+    fn quick_drawer_inner(&mut self, ui: &mut egui::Ui) {
         components::section_title(ui, "Quick triage");
         let Some(encounter) = self.state.selected_encounter().cloned() else {
             components::empty_state(ui, "No patient", "Select a card in the lobby.");
@@ -492,18 +503,12 @@ impl ClinicShell {
                 self.state.notice = Some(e.to_string());
             }
         }
-        if ui
-            .add_sized(
-                [ui.available_width(), 44.0],
-                egui::Button::new("Open Full Chart"),
-            )
-            .clicked()
-        {
+        if secondary_sized(ui, "Open Full Chart", ui.available_width()).clicked() {
             if let Err(e) = self.state.open_chart() {
                 self.state.notice = Some(e.to_string());
             }
         }
-        if ui.button("Close").clicked() {
+        if quiet_button(ui, "Close").clicked() {
             if let Err(e) = self.state.close_drawer() {
                 self.state.notice = Some(e.to_string());
             }
@@ -530,6 +535,10 @@ impl ClinicShell {
     fn status(&mut self, ui: &mut egui::Ui) {
         // The role switcher stays, but it is named rather than three orphan
         // labels. The patient lives in the banner, not in the chrome.
+        // Leading inset so the first segment is not flush with the rail;
+        // the 36px status bar is compact chrome (list-density), so its
+        // labels keep the row height the bar itself defines.
+        ui.add_space(SPACING.lg);
         ui.label("Working as:");
         for name in ["Mary", "Dr A", "Lab", "Pharmacy", "Owner"] {
             let selected = self.state.staff == name;

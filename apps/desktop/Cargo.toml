@@ -8,6 +8,7 @@ description = "Zedko Clinic - outpatient clinic desktop app"
 anyhow.workspace = true
 app-boot.workspace = true
 config.workspace = true
+egui_extras.workspace = true
 money.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

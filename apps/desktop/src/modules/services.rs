@@ -1,9 +1,14 @@
-use super::{Module, chip_toggle, status_badge, text_field};
+use super::{
+    Module, chip_toggle, danger_button, quiet_button, secondary_button, secondary_sized,
+    status_badge, text_field,
+};
 use crate::state::{ModuleId, Role, State};
+use egui_extras::{Column, TableBuilder};
 use ui_kit::components;
 use ui_kit::icons::Icon;
 use ui_kit::theme;
-use ui_kit::tokens::TYPE;
+use ui_kit::tokens::SPACING;
+use ui_kit::tokens::{RADII, TYPE};
 use ui_shell::egui;
 
 pub struct Services;
@@ -31,17 +36,14 @@ impl Module for Services {
             .wrap(),
         );
         if owner {
-            ui.add_space(8.0);
-            if ui
-                .add_sized([150.0, 44.0], egui::Button::new("+ Add service"))
-                .clicked()
-            {
+            ui.add_space(SPACING.sm);
+            if components::primary_button(ui, "+ Add service").clicked() {
                 state.new_service();
             }
         }
 
         if state.show_svc_form && owner {
-            ui.add_space(10.0);
+            ui.add_space(SPACING.md);
             if state.svc_jump_to_form {
                 ui.scroll_to_cursor(Some(egui::Align::Min));
                 state.svc_jump_to_form = false;
@@ -49,7 +51,7 @@ impl Module for Services {
             service_form(ui, state);
         }
 
-        ui.add_space(10.0);
+        ui.add_space(SPACING.md);
         components::section_title(ui, "You offer");
         let list_before = state.svc_list_query.clone();
         let width = ui.available_width();
@@ -58,7 +60,7 @@ impl Module for Services {
             &mut state.svc_list_query,
             "Search what you offer — e.g. CBC, Artemether",
             width,
-            38.0,
+            44.0,
         );
         if state.svc_list_query != list_before {
             state.svc_list_limit = 10;
@@ -84,66 +86,122 @@ impl Module for Services {
                     },
                 );
             }
-            for s in visible {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(components::semibold(&s.name));
-                    status_badge(ui, &s.kind);
-                    if s.collect_before {
-                        status_badge(ui, "before");
-                    }
-                    if s.requires_prescription {
-                        status_badge(ui, "Rx");
-                    }
-                    if s.kind == "drug" {
-                        let today = crate::db::today_iso();
-                        if let Some(word) = s.stock_word(&today) {
-                            status_badge(ui, &word);
-                        } else if let Some(stock) = s.stock_on_hand {
-                            status_badge(ui, &format!("Stock {stock}"));
-                        }
-                    }
-                    if owner {
-                        let id = s.id.clone();
-                        let edit_icon = Icon::named("settings-2").unwrap_or(Icon::SETTINGS);
-                        let ink = egui::Color32::from(theme::current(ui.ctx()).text);
-                        let resp = ui.add(
-                            egui::Button::image_and_text(edit_icon.image(18.0, ink), "Edit")
-                                .min_size(egui::vec2(0.0, 44.0)),
-                        );
-                        let clicked = resp.clicked();
-                        resp.on_hover_text(format!("Edit {}", s.name));
-                        if clicked {
-                            state.edit_service(&id);
-                        }
-                        if ui.button("Archive").clicked() {
-                            if let Err(e) = state.archive_service(&id) {
-                                state.notice = Some(e.to_string());
-                            }
-                        }
-                    }
-                });
-                ui.indent(("service", &s.id), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!(
-                                "Price {} · Our cost {} · Margin {}",
-                                state.money(s.price_minor),
-                                state.money(s.cost_minor),
-                                state.money(s.price_minor - s.cost_minor),
-                            ))
-                            .size(TYPE.small)
-                            .color(muted),
-                        )
-                        .wrap(),
-                    );
-                });
-                ui.separator();
+            if !visible.is_empty() {
+                let today = crate::db::today_iso();
+                TableBuilder::new(ui)
+                    .id_salt("services_catalog")
+                    .striped(true)
+                    .resizable(false)
+                    .column(Column::remainder())
+                    .column(Column::initial(210.0).at_least(150.0))
+                    .column(Column::initial(120.0).at_least(96.0))
+                    .column(Column::initial(120.0).at_least(96.0))
+                    .column(Column::initial(120.0).at_least(96.0))
+                    .column(Column::initial(210.0).at_least(180.0))
+                    .header(32.0, |mut header| {
+                        header.col(|ui| components::table_header(ui, "Service"));
+                        header.col(|ui| components::table_header(ui, "Kind"));
+                        header.col(|ui| components::table_header(ui, "Price"));
+                        header.col(|ui| components::table_header(ui, "Our cost"));
+                        header.col(|ui| components::table_header(ui, "Margin"));
+                        header.col(|ui| components::table_header(ui, ""));
+                    })
+                    .body(|body| {
+                        body.rows(44.0, visible.len(), |mut row| {
+                            let s = &visible[row.index()];
+                            row.col(|ui| {
+                                ui.label(components::semibold(&s.name))
+                                    .on_hover_text(&s.name);
+                            });
+                            row.col(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    status_badge(ui, &s.kind);
+                                    if s.collect_before {
+                                        status_badge(ui, "before");
+                                    }
+                                    if s.requires_prescription {
+                                        status_badge(ui, "Rx");
+                                    }
+                                    if s.kind == "drug" {
+                                        if let Some(word) = s.stock_word(&today) {
+                                            status_badge(ui, &word);
+                                        } else if let Some(stock) = s.stock_on_hand {
+                                            status_badge(ui, &format!("Stock {stock}"));
+                                        }
+                                    }
+                                });
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if s.price_minor == 0 {
+                                            ui.label(components::semibold("No charge"));
+                                        } else {
+                                            ui.label(components::numeric(
+                                                state.money(s.price_minor),
+                                            ));
+                                        }
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(components::numeric(state.money(s.cost_minor)));
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(components::numeric(
+                                            state.money(s.price_minor - s.cost_minor),
+                                        ));
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                if owner {
+                                    let id = s.id.clone();
+                                    let edit_icon =
+                                        Icon::named("settings-2").unwrap_or(Icon::SETTINGS);
+                                    let palette = theme::current(ui.ctx());
+                                    let ink = egui::Color32::from(palette.text);
+                                    ui.horizontal(|ui| {
+                                        let resp = ui.add(
+                                            egui::Button::image_and_text(
+                                                edit_icon.image(18.0, ink),
+                                                "Edit",
+                                            )
+                                            .fill(egui::Color32::from(palette.surface))
+                                            .stroke(egui::Stroke::new(
+                                                1.0,
+                                                egui::Color32::from(palette.border_strong),
+                                            ))
+                                            .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+                                            .min_size(egui::vec2(0.0, 44.0)),
+                                        );
+                                        let clicked = resp.clicked();
+                                        resp.on_hover_text(format!("Edit {}", s.name));
+                                        if clicked {
+                                            state.edit_service(&id);
+                                        }
+                                        if danger_button(ui, "Archive").clicked() {
+                                            if let Err(e) = state.archive_service(&id) {
+                                                state.notice = Some(e.to_string());
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    });
             }
             if total > state.svc_list_limit {
-                if ui
-                    .add_sized([160.0, 44.0], egui::Button::new("Show more"))
-                    .clicked()
-                {
+                if secondary_sized(ui, "Show more", 160.0).clicked() {
                     state.svc_list_limit += 10;
                 }
             }
@@ -152,7 +210,7 @@ impl Module for Services {
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(SPACING.md);
         components::section_title(ui, "Suggested tests & medicines");
         components::caption(
             ui,
@@ -179,7 +237,7 @@ impl Module for Services {
             &mut state.svc_suggest_query,
             "Search tests or medicines — e.g. CBC, panadol",
             width,
-            38.0,
+            44.0,
         );
         if (
             state.svc_suggest_query.as_str(),
@@ -260,10 +318,7 @@ impl Module for Services {
                 suggestion_row(ui, state, owner, name, synonyms, code, kind, oid.as_deref());
             }
             if has_more {
-                if ui
-                    .add_sized([160.0, 44.0], egui::Button::new("Show more"))
-                    .clicked()
-                {
+                if secondary_sized(ui, "Show more", 160.0).clicked() {
                     state.svc_suggest_limit += 10;
                 }
             }
@@ -309,7 +364,7 @@ fn service_form(ui: &mut egui::Ui, state: &mut State) {
         } else {
             ui.horizontal_wrapped(|ui| {
                 for kind in ["consultation", "lab", "drug", "service"] {
-                    if ui.selectable_label(state.svc_kind == kind, kind).clicked() {
+                    if chip_toggle(ui, kind, state.svc_kind == kind) {
                         state.svc_kind = kind.to_owned();
                     }
                 }
@@ -329,7 +384,7 @@ fn service_form(ui: &mut egui::Ui, state: &mut State) {
         }
         ui.checkbox(&mut state.svc_collect_before, "Collect before the service");
         ui.checkbox(&mut state.svc_requires_prescription, "Needs a prescription");
-        ui.add_space(8.0);
+        ui.add_space(SPACING.sm);
         let save_label = if state.svc_suggest.is_some() {
             format!("Add {}", state.svc_name)
         } else {
@@ -341,7 +396,7 @@ fn service_form(ui: &mut egui::Ui, state: &mut State) {
                     state.notice = Some(e.to_string());
                 }
             }
-            if ui.button("Cancel").clicked() {
+            if quiet_button(ui, "Cancel").clicked() {
                 state.close_service_form();
             }
         });
@@ -368,12 +423,12 @@ fn suggestion_row(
         match offered_id {
             Some(id) => {
                 status_badge(ui, "Offered");
-                if owner && ui.button("Edit").clicked() {
+                if owner && secondary_button(ui, "Edit").clicked() {
                     state.edit_service(id);
                 }
             }
             None => {
-                if owner && ui.button("Add\u{2026}").clicked() {
+                if owner && secondary_button(ui, "Add…").clicked() {
                     state.close_service_form();
                     state.show_svc_form = false;
                     state.svc_edit_id = None;
