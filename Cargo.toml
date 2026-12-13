@@ -20,6 +20,7 @@ storage = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c0
 config = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 app-boot = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 lan-http = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+mdns-sd = { version = "0.21.6", default-features = false }
 money = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 printing = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 

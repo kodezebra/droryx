@@ -429,6 +429,7 @@ pub struct State {
     pub sync_peer_draft: crate::sync::PeerDraft,
     pub firewall: crate::firewall::Service,
     pub firewall_allow_requested: bool,
+    pub discovery: crate::discovery::Service,
 }
 
 impl State {
@@ -549,6 +550,7 @@ impl State {
             },
             firewall: crate::firewall::Service::new(),
             firewall_allow_requested: false,
+            discovery: crate::discovery::Service::new(),
         };
         state.refresh()?;
         Ok(state)
@@ -582,6 +584,11 @@ impl State {
             .sync
             .enabled
             .then(|| self.settings.sync.port());
+        let device_id = self.device_id();
+        let name = self.settings.sync.name().to_owned();
+        self.discovery
+            .sync(&name, self.settings.sync.port(), &device_id);
+        self.discovery.poll(&device_id);
         self.firewall.sync(port);
         self.firewall.poll();
         if self.firewall_allow_requested {
