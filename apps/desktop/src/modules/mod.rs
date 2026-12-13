@@ -5,6 +5,7 @@ mod lab;
 mod pharmacy;
 mod queue;
 mod services;
+mod settings;
 mod today;
 
 use crate::db::fhir::Observation;
@@ -31,6 +32,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(today::Today),
         Box::new(chart::Chart),
         Box::new(services::Services),
+        Box::new(settings::Settings),
     ]
 }
 
@@ -44,6 +46,7 @@ pub fn icon_for(id: ModuleId) -> Icon {
         ModuleId::Today => Icon::named("calendar").unwrap_or(Icon::DASHBOARD),
         ModuleId::Chart => Icon::named("clipboard").unwrap_or(Icon::RECEIPT),
         ModuleId::Services => Icon::named("package").unwrap_or(Icon::BOXES),
+        ModuleId::Settings => Icon::SETTINGS,
     }
 }
 

@@ -23,10 +23,6 @@ impl Module for Services {
 
     fn draw(&mut self, ui: &mut egui::Ui, state: &mut State) {
         let owner = state.role() == Role::Owner;
-        if owner {
-            letterhead(ui, state);
-            ui.add_space(SPACING.md);
-        }
         components::section_title(ui, "Services & fees");
         let muted = theme::current(ui.ctx()).text_muted;
         ui.add(
@@ -409,38 +405,6 @@ fn service_form(ui: &mut egui::Ui, state: &mut State) {
                 state.close_service_form();
             }
         });
-    });
-}
-
-/// The lines printed under the clinic's name. Owner-only, saved as you type:
-/// a letterhead is not a decision that needs a second button, and the shell
-/// writes settings.json once at the end of the frame.
-fn letterhead(ui: &mut egui::Ui, state: &mut State) {
-    components::section_title(ui, "Clinic details (printed letterhead)");
-    components::caption(
-        ui,
-        "Saved as you type. Prints on receipts, prescriptions and results.",
-    );
-    let mut name = state.settings.clinic_name.clone().unwrap_or_default();
-    if text_field(ui, &mut name, "Clinic name", 240.0).changed() {
-        state.settings.clinic_name = Some(name);
-        state.settings_dirty = true;
-    }
-    ui.horizontal_wrapped(|ui| {
-        if text_field(ui, &mut state.settings.address, "Address", 240.0).changed() {
-            state.settings_dirty = true;
-        }
-        if text_field(ui, &mut state.settings.phone, "Phone", 150.0).changed() {
-            state.settings_dirty = true;
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        if text_field(ui, &mut state.settings.tax_number, "Tax / TIN", 150.0).changed() {
-            state.settings_dirty = true;
-        }
-        if text_field(ui, &mut state.settings.footer, "Footer line", 240.0).changed() {
-            state.settings_dirty = true;
-        }
     });
 }
 
