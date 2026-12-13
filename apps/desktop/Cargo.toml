@@ -10,6 +10,7 @@ app-boot.workspace = true
 config.workspace = true
 egui_extras.workspace = true
 money.workspace = true
+printing.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 storage.workspace = true

@@ -4,6 +4,7 @@
 
 mod db;
 mod modules;
+mod print;
 mod settings;
 mod shell;
 mod state;

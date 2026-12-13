@@ -132,6 +132,14 @@ impl Module for Lab {
                                     }
                                     Some("completed") => {
                                         components::caption(ui, "Result in");
+                                        if quiet_button(ui, "Print result").clicked() {
+                                            match crate::print::send_result(&*state, visit_id) {
+                                                Ok(route) => {
+                                                    state.notice = Some(route.message());
+                                                }
+                                                Err(e) => state.notice = Some(e.to_string()),
+                                            }
+                                        }
                                     }
                                     _ => {
                                         if ui

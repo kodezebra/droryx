@@ -175,6 +175,12 @@ impl Module for Counter {
                         state.notice = Some(e.to_string());
                     }
                 }
+                if secondary_button(ui, "Print receipt").clicked() {
+                    match crate::print::send_receipt(&*state) {
+                        Ok(route) => state.notice = Some(route.message()),
+                        Err(e) => state.notice = Some(e.to_string()),
+                    }
+                }
             });
         });
 

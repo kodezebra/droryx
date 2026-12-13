@@ -687,5 +687,18 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 state.notice = Some(e.to_string());
             }
         }
+        // A prescription exists only once the note is signed. Before that
+        // the doctor's draft is not an order anyone should dispense from.
+        let signed = state.pinned_visit.as_deref().is_some_and(|id| {
+            crate::db::notes(state.store.conn(), id)
+                .map(|notes| notes.iter().any(|note| note.signed))
+                .unwrap_or(false)
+        });
+        if signed && secondary_button(ui, "Print Rx").clicked() {
+            match crate::print::send_rx(&*state) {
+                Ok(route) => state.notice = Some(route.message()),
+                Err(e) => state.notice = Some(e.to_string()),
+            }
+        }
     });
 }

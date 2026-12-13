@@ -103,6 +103,12 @@ impl ClinicShell {
                 self.state.notice = Some(format!("Could not save settings: {e}"));
             }
         }
+        if self.state.settings_dirty {
+            self.state.settings_dirty = false;
+            if let Err(e) = config::save(&self.settings_path, &self.state.settings) {
+                self.state.notice = Some(format!("Could not save settings: {e}"));
+            }
+        }
         self.keys(ui);
         self.frame(ui);
         let commands = self.commands();
