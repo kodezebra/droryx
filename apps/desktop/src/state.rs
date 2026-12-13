@@ -416,10 +416,25 @@ pub struct State {
     /// Quantity to give, keyed by line id. Plain strings like every other
     /// draft in this form-driven app; parsed only when "Give medicine" is hit.
     pub give_drafts: std::collections::HashMap<String, String>,
+
+    // LAN sync. The service owns its own connection and reports status through
+    // a channel; nothing here blocks a frame on the network.
+    pub db_path: std::path::PathBuf,
+    pub sync_service: crate::sync::Service,
+    pub sync_status: crate::sync::Status,
+    pub sync_applied_seen: u64,
+    pub sync_listener: Option<crate::lan::Listener>,
+    pub sync_listener_key: Option<(bool, String, u16, String)>,
+    pub sync_peers: Vec<crate::db::SyncPeer>,
+    pub sync_peer_draft: crate::sync::PeerDraft,
 }
 
 impl State {
-    pub fn new(store: Store, settings: Settings) -> Result<Self> {
+    pub fn new(store: Store, mut settings: Settings, db_path: std::path::PathBuf) -> Result<Self> {
+        let token_changed = settings.sync.ensure_token();
+        crate::db::sync::ensure_device_id(store.conn())?;
+        let mut sync_service = crate::sync::Service::new(db_path.clone());
+        sync_service.set_enabled(settings.sync.enabled);
         let currency = settings.currency();
         let theme = settings.theme();
         let zoom = settings.zoom();
@@ -436,7 +451,7 @@ impl State {
         let mut state = Self {
             store,
             settings,
-            settings_dirty: false,
+            settings_dirty: token_changed,
             currency,
             theme,
             theme_dirty: false,
@@ -519,6 +534,17 @@ impl State {
             draft_id: None,
             committed_orders: Vec::new(),
             give_drafts: std::collections::HashMap::new(),
+            db_path,
+            sync_service,
+            sync_status: crate::sync::Status::default(),
+            sync_applied_seen: 0,
+            sync_listener: None,
+            sync_listener_key: None,
+            sync_peers: Vec::new(),
+            sync_peer_draft: crate::sync::PeerDraft {
+                port: crate::sync::config::DEFAULT_PORT.to_string(),
+                ..crate::sync::PeerDraft::default()
+            },
         };
         state.refresh()?;
         Ok(state)
@@ -544,8 +570,102 @@ impl State {
         Money::new(minor, self.currency).format()
     }
 
+    /// Called once per frame. Drains worker events and keeps the listener in
+    /// step with Settings. A newly applied page refreshes the visible screens.
+    pub fn sync_tick(&mut self) {
+        let mut applied = 0;
+        for event in self.sync_service.drain() {
+            let crate::sync::SyncEvent::Status(status) = event;
+            applied = status.applied;
+            self.sync_status = status;
+        }
+        if applied > self.sync_applied_seen {
+            self.sync_applied_seen = applied;
+            let _ = self.refresh();
+        }
+
+        let sync = &self.settings.sync;
+        let key = (
+            sync.enabled,
+            sync.sync_token.clone(),
+            sync.port(),
+            sync.name().to_owned(),
+        );
+        if self.sync_listener_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.sync_listener = None;
+        self.sync_listener_key = Some(key.clone());
+        if !key.0 {
+            return;
+        }
+        let device_id = crate::db::sync::meta(self.store.conn(), "device_id").unwrap_or_default();
+        let routes = crate::lan::Routes {
+            token: key.1.clone(),
+            device_name: key.3.clone(),
+            device_id,
+        };
+        match crate::lan::Listener::start(key.2, routes, &self.db_path) {
+            Ok(listener) => {
+                self.sync_listener = Some(listener);
+                self.sync_listener_key = Some(key);
+            }
+            Err(error) => self.notice = Some(error),
+        }
+    }
+
+    pub fn sync_set_enabled(&mut self, enabled: bool) {
+        self.settings.sync.enabled = enabled;
+        self.settings_dirty = true;
+        self.sync_service.set_enabled(enabled);
+    }
+
+    pub fn sync_now(&mut self) {
+        self.sync_service.now();
+    }
+
+    pub fn sync_add_peer(&mut self) {
+        let port = match self.sync_peer_draft.port.trim().parse::<u16>() {
+            Ok(port) => port,
+            Err(_) => {
+                self.notice = Some("Port must be a number between 1 and 65535.".to_owned());
+                return;
+            }
+        };
+        let draft = self.sync_peer_draft.clone();
+        match crate::db::sync::add_sync_peer(
+            self.store.conn(),
+            &draft.name,
+            &draft.host,
+            port,
+            &draft.token,
+        ) {
+            Ok(()) => {
+                self.sync_peer_draft = crate::sync::PeerDraft {
+                    port: crate::sync::config::DEFAULT_PORT.to_string(),
+                    ..crate::sync::PeerDraft::default()
+                };
+                let _ = self.refresh();
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    pub fn sync_remove_peer(&mut self, id: &str) {
+        if let Err(error) = crate::db::sync::remove_sync_peer(self.store.conn(), id) {
+            self.notice = Some(error.to_string());
+            return;
+        }
+        let _ = self.refresh();
+    }
+
+    pub fn device_id(&self) -> String {
+        crate::db::sync::meta(self.store.conn(), "device_id").unwrap_or_default()
+    }
+
     pub fn refresh(&mut self) -> Result<()> {
         let conn = self.store.conn();
+        self.sync_peers = crate::db::sync::sync_peers(conn).unwrap_or_default();
         self.patients = db::patients(conn, "")?;
         self.visits = db::visits(conn, db::now() - 7 * 86_400, 400)?;
         self.board = db::fhir::board(conn)?;
@@ -2014,13 +2134,15 @@ mod tests {
     use crate::db::MIGRATIONS;
     use crate::settings::Settings;
     use rusqlite::params;
+    use std::path::PathBuf;
     use storage::Store;
 
     #[test]
     fn quick_added_service_requires_a_price_unless_marked_no_charge() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         state.svc_name = "Paracetamol".to_owned();
         state.svc_kind = "drug".to_owned();
         let before = state.services.len();
@@ -2045,7 +2167,8 @@ mod tests {
     fn triage_saves_vitals_and_routes_the_patient() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         let patient = create_test_patient(&mut state);
         state.check_in(&patient, "test").expect("check in");
 
@@ -2076,7 +2199,8 @@ mod tests {
     fn signing_a_note_writes_fhir_projections_queues_do_the_routing() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         let patient = create_test_patient(&mut state);
         state.check_in(&patient, "doctor").expect("check in");
         let visit_id = state.pinned_visit.clone().expect("pinned");
@@ -2141,7 +2265,8 @@ mod tests {
     fn intake_wizard_advances_only_with_a_name_and_commits_one_visit() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         state.show_new = true;
         state.wizard_next().expect("step");
         assert_eq!(state.wizard_step, 0, "name is required before step two");
@@ -2160,7 +2285,8 @@ mod tests {
     fn lab_then_pharmacy_payments_complete_the_board() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         let patient = create_test_patient(&mut state);
         state.check_in(&patient, "doctor").expect("check in");
         let visit_id = state.pinned_visit.clone().expect("pinned");
@@ -2252,7 +2378,8 @@ mod tests {
     fn full_clinic_flow_from_walk_in_to_completed_visit() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
 
         fn find_line(state: &State, visit_id: &str, kind: &str) -> crate::db::Line {
             db::lines(state.store.conn(), visit_id)
@@ -2388,7 +2515,8 @@ mod tests {
     fn closing_a_form_drops_its_draft() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         state.show_new = true;
         state.wizard_step = 2;
         state.new_name = "Half entered".to_owned();
@@ -2420,7 +2548,8 @@ mod tests {
     fn switching_hats_lands_on_the_hats_own_station() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         for (staff, station) in [
             ("Dr A", Station::Doctor),
             ("Lab", Station::Lab),
@@ -2502,7 +2631,8 @@ mod tests {
     fn serve_next_never_pins_a_patient_with_no_work_at_the_station() {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         let patient = create_test_patient(&mut state);
         // A doctor visit with only a free consultation: no test, no drug,
         // nothing to pay.
@@ -2532,7 +2662,8 @@ mod tests {
     fn doctor_with_patient() -> (State, String, String) {
         let mut store = Store::open_in_memory().expect("store");
         store.migrate(MIGRATIONS).expect("migrate");
-        let mut state = State::new(store, Settings::default()).expect("state");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
         let patient = create_test_patient(&mut state);
         state.check_in(&patient, "doctor").expect("check in");
         let visit_id = state.pinned_visit.clone().expect("pinned");

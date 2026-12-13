@@ -16,6 +16,9 @@ pub struct Settings {
     /// The closing line on a printed document. Blank still leaves a finished
     /// page; unlike a shop receipt, a clinical document needs no slogan.
     pub footer: String,
+    /// LAN replication. Off by default: a clinic works with zero peers.
+    #[serde(default)]
+    pub sync: crate::sync::SyncConfig,
 }
 
 impl Settings {

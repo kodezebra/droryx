@@ -424,4 +424,122 @@ pub const MIGRATIONS: &[Migration] = &[
             ALTER TABLE results ADD COLUMN ref_range_snapshot TEXT;
         "#,
     },
+    Migration {
+        version: 9,
+        name: "sync_foundation",
+        sql: r#"
+            -- One local feed counter and one stable origin per install. The
+            -- counter is both the pull cursor and this device's Lamport clock;
+            -- triggers below stamp it on every write, so scattered write paths
+            -- need no changes. Recursive triggers are off, so a trigger's own
+            -- UPDATE cannot fire the trigger again.
+            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT OR IGNORE INTO meta (key, value) VALUES
+                ('device_id', lower(hex(randomblob(16)))), ('sync_seq', '0');
+
+            CREATE TABLE IF NOT EXISTS sync_peers (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+                host TEXT NOT NULL, port INTEGER NOT NULL, token TEXT NOT NULL,
+                last_pulled_seq INTEGER NOT NULL DEFAULT 0,
+                last_seen_at TEXT, last_error TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            -- Catalog edits travel too; a line keeps its own snapshots.
+            ALTER TABLE services ADD COLUMN origin TEXT NOT NULL DEFAULT 'local';
+            ALTER TABLE services ADD COLUMN lamport INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE services ADD COLUMN deleted_at TEXT;
+            ALTER TABLE services ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE patients ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE visits ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE visit_lines ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE payments ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE payment_lines ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE encounter_notes ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE vitals ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE orders ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE results ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE encounters ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE observations ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE conditions ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE service_requests ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE medication_requests ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE visit_diagnoses ADD COLUMN sync_seq INTEGER;
+            ALTER TABLE dispenses ADD COLUMN sync_seq INTEGER;
+
+            CREATE INDEX IF NOT EXISTS sync_patients_seq ON patients(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_visits_seq ON visits(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_visit_lines_seq ON visit_lines(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_payments_seq ON payments(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_payment_lines_seq ON payment_lines(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_encounter_notes_seq ON encounter_notes(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_vitals_seq ON vitals(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_orders_seq ON orders(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_results_seq ON results(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_encounters_seq ON encounters(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_observations_seq ON observations(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_conditions_seq ON conditions(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_service_requests_seq ON service_requests(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_medication_requests_seq ON medication_requests(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_visit_diagnoses_seq ON visit_diagnoses(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_dispenses_seq ON dispenses(sync_seq) WHERE sync_seq IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS sync_services_seq ON services(sync_seq) WHERE sync_seq IS NOT NULL;
+
+            CREATE TRIGGER IF NOT EXISTS sync_patients_ai AFTER INSERT ON patients BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE patients SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_patients_au AFTER UPDATE ON patients BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE patients SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_visits_ai AFTER INSERT ON visits BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE visits SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_visits_au AFTER UPDATE ON visits BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE visits SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_visit_lines_ai AFTER INSERT ON visit_lines BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE visit_lines SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_visit_lines_au AFTER UPDATE ON visit_lines BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE visit_lines SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_payments_ai AFTER INSERT ON payments BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE payments SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_payments_au AFTER UPDATE ON payments BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE payments SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_payment_lines_ai AFTER INSERT ON payment_lines BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE payment_lines SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_payment_lines_au AFTER UPDATE ON payment_lines BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE payment_lines SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_encounter_notes_ai AFTER INSERT ON encounter_notes BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE encounter_notes SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_encounter_notes_au AFTER UPDATE ON encounter_notes BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE encounter_notes SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_vitals_ai AFTER INSERT ON vitals BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE vitals SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_vitals_au AFTER UPDATE ON vitals BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE vitals SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_orders_ai AFTER INSERT ON orders BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE orders SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_orders_au AFTER UPDATE ON orders BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE orders SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_results_ai AFTER INSERT ON results BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE results SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_results_au AFTER UPDATE ON results BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE results SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_encounters_ai AFTER INSERT ON encounters BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE encounters SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_encounters_au AFTER UPDATE ON encounters BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE encounters SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_observations_ai AFTER INSERT ON observations BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE observations SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_observations_au AFTER UPDATE ON observations BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE observations SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_conditions_ai AFTER INSERT ON conditions BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE conditions SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_conditions_au AFTER UPDATE ON conditions BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE conditions SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_service_requests_ai AFTER INSERT ON service_requests BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE service_requests SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_service_requests_au AFTER UPDATE ON service_requests BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE service_requests SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_medication_requests_ai AFTER INSERT ON medication_requests BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE medication_requests SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_medication_requests_au AFTER UPDATE ON medication_requests BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE medication_requests SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_visit_diagnoses_ai AFTER INSERT ON visit_diagnoses BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE visit_diagnoses SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_visit_diagnoses_au AFTER UPDATE ON visit_diagnoses BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE visit_diagnoses SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_dispenses_ai AFTER INSERT ON dispenses BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE dispenses SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_dispenses_au AFTER UPDATE ON dispenses BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE dispenses SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_services_ai AFTER INSERT ON services BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE services SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = CASE WHEN NEW.origin = 'local' THEN (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') ELSE NEW.lamport END WHERE id = NEW.id; END;
+            CREATE TRIGGER IF NOT EXISTS sync_services_au AFTER UPDATE ON services BEGIN UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'sync_seq'; UPDATE services SET sync_seq = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq'), origin = CASE WHEN NEW.origin = 'local' THEN (SELECT value FROM meta WHERE key = 'device_id') ELSE NEW.origin END, lamport = (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'sync_seq') WHERE id = NEW.id; END;
+
+            -- Backfill every pre-sync row. The old sentinel makes the trigger
+            -- assign a real origin, lamport and cursor in rowid order.
+
+            UPDATE patients SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE visits SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE visit_lines SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE payments SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE payment_lines SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE encounter_notes SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE vitals SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE orders SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE results SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE encounters SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE observations SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE conditions SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE service_requests SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE medication_requests SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE visit_diagnoses SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE dispenses SET origin = 'local' WHERE sync_seq IS NULL;
+            UPDATE services SET origin = 'local' WHERE sync_seq IS NULL;
+        "#,
+    },
 ];

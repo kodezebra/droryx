@@ -1,4 +1,7 @@
-use super::{Module, secondary_button, status_badge};
+use super::{
+    Module, primary_button, quiet_button, secondary_button, secondary_sized, status_badge,
+    text_field,
+};
 use crate::state::{ModuleId, State};
 use egui_extras::{Column, TableBuilder};
 use ui_kit::components;
@@ -95,6 +98,92 @@ impl Module for Today {
                         });
                     });
             }
+        });
+
+        ui.add_space(SPACING.md);
+        components::section_title(ui, "Sync & pairing");
+        components::caption(
+            ui,
+            "Each PC keeps its own database. Sync copies changes over the LAN.",
+        );
+        components::card(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPACING.sm;
+                let sync = &state.settings.sync;
+                ui.label(egui::RichText::new(format!(
+                    "This PC: {} · port {}",
+                    sync.name(),
+                    sync.port()
+                )));
+                ui.label(egui::RichText::new(format!(
+                    "Pairing code: {}",
+                    lan_http::pairing::spaced(&sync.sync_token)
+                )));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "This PC id: {} · peers: {}",
+                        state.device_id().chars().rev().take(8).collect::<String>(),
+                        state.sync_status.peers
+                    ))
+                    .weak(),
+                );
+                if let Some(error) = state.sync_status.error.as_deref() {
+                    components::caption(ui, error);
+                }
+
+                let enabled = sync.enabled;
+                let label = if enabled { "Sync now" } else { "Turn on sync" };
+                if primary_button(ui, label).clicked() {
+                    if enabled {
+                        state.sync_now();
+                    } else {
+                        state.sync_set_enabled(true);
+                    }
+                }
+
+                ui.add_space(SPACING.sm);
+                components::caption(ui, "Add another PC by its address and pairing code:");
+                ui.horizontal_wrapped(|ui| {
+                    text_field(ui, &mut state.sync_peer_draft.name, "Name", 150.0);
+                    text_field(ui, &mut state.sync_peer_draft.host, "Address", 170.0);
+                    text_field(ui, &mut state.sync_peer_draft.port, "Port", 80.0);
+                    text_field(ui, &mut state.sync_peer_draft.token, "Pairing code", 170.0);
+                });
+                if secondary_sized(ui, "Add peer", 110.0).clicked() {
+                    state.sync_add_peer();
+                }
+
+                ui.add_space(SPACING.sm);
+                if state.sync_peers.is_empty() {
+                    components::caption(ui, "No peers yet. Local work is unaffected.");
+                } else {
+                    let peers: Vec<(String, String, Option<String>)> = state
+                        .sync_peers
+                        .iter()
+                        .map(|p| {
+                            (
+                                p.id.clone(),
+                                format!("{} · {}:{}", p.display_name(), p.host, p.port),
+                                p.last_error.clone(),
+                            )
+                        })
+                        .collect();
+                    for (id, label, error) in peers {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            if let Some(error) = error {
+                                ui.label(egui::RichText::new(error).weak());
+                            }
+                            if quiet_button(ui, "Remove").clicked() {
+                                state.sync_remove_peer(&id);
+                            }
+                        });
+                    }
+                }
+                if enabled && quiet_button(ui, "Turn off sync").clicked() {
+                    state.sync_set_enabled(false);
+                }
+            });
         });
     }
 }
