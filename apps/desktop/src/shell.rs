@@ -214,15 +214,19 @@ impl ClinicShell {
         // Mode A: a slide-over quick drawer takes the right edge only while a
         // patient card is selected. It replaces the visit rail so there is
         // never a second right-hand panel competing for the same clicks.
-        let wide = ui.available_width() >= 1100.0;
+        let available = ui.available_width();
+        let wide = available >= 1100.0;
         if self.state.selected_encounter.is_some() {
+            // The drawer narrows with the window so a warning can never push
+            // it under the center workspace on a small display.
+            let drawer_width = (available * 0.34).clamp(260.0, 340.0);
             egui::Panel::right("quick_drawer")
-                .exact_size(340.0)
+                .exact_size(drawer_width)
                 .resizable(false)
                 .show(ui, |ui| self.quick_drawer(ui));
         } else if wide || self.state.pinned_patient.is_some() {
             let rail_width = if wide {
-                (ui.available_width() * 0.26).clamp(220.0, 300.0)
+                (available * 0.26).clamp(220.0, 300.0)
             } else {
                 180.0
             };
@@ -561,6 +565,9 @@ impl ClinicShell {
                 ui.available_width() - 48.0,
             );
             ui.horizontal(|ui| {
+                // Two fields share the row; fixed widths used to overflow the
+                // drawer once a warning was added on either side.
+                let half = ((ui.available_width() - 64.0) * 0.5).clamp(72.0, 120.0);
                 unit_input(
                     ui,
                     "Systolic",
@@ -568,7 +575,7 @@ impl ClinicShell {
                     "120",
                     "",
                     sys_warn,
-                    96.0,
+                    half,
                 );
                 ui.label("/");
                 unit_input(
@@ -578,7 +585,7 @@ impl ClinicShell {
                     "80",
                     "mmHg",
                     dia_warn,
-                    96.0,
+                    half,
                 );
             });
             unit_input(

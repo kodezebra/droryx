@@ -84,48 +84,53 @@ pub(crate) fn unit_input(
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         components::field_label(ui, label);
-        ui.horizontal(|ui| {
-            let palette = theme::current(ui.ctx());
-            let response = ui
-                .scope(|ui| {
-                    components::focus_ring(ui);
-                    ui.add_sized(
-                        [width, 40.0],
-                        egui::TextEdit::singleline(value)
-                            .hint_text(hint)
-                            .margin(egui::Margin::symmetric(SPACING.md as i8, SPACING.sm as i8)),
-                    )
-                })
-                .inner;
-            let ink = if warning.is_some() {
-                palette.warning
-            } else if response.has_focus() {
-                palette.accent
-            } else {
-                palette.border_strong
-            };
-            ui.painter().rect_stroke(
-                response.rect.expand(1.0),
-                egui::CornerRadius::same(RADII.sm as u8),
-                egui::Stroke::new(
-                    if response.has_focus() { 1.5 } else { 1.0 },
-                    egui::Color32::from(ink),
-                ),
-                egui::StrokeKind::Inside,
-            );
-            if !unit.is_empty() {
-                components::caption(ui, unit);
-            }
-            if let Some(message) = warning {
-                ui.label(
-                    egui::RichText::new(message)
-                        .size(TYPE.small)
-                        .color(egui::Color32::from(ink)),
+        let (response, ink) = ui
+            .horizontal(|ui| {
+                let palette = theme::current(ui.ctx());
+                let response = ui
+                    .scope(|ui| {
+                        components::focus_ring(ui);
+                        ui.add_sized(
+                            [width, 40.0],
+                            egui::TextEdit::singleline(value).hint_text(hint).margin(
+                                egui::Margin::symmetric(SPACING.md as i8, SPACING.sm as i8),
+                            ),
+                        )
+                    })
+                    .inner;
+                let ink = if warning.is_some() {
+                    palette.warning
+                } else if response.has_focus() {
+                    palette.accent
+                } else {
+                    palette.border_strong
+                };
+                ui.painter().rect_stroke(
+                    response.rect.expand(1.0),
+                    egui::CornerRadius::same(RADII.sm as u8),
+                    egui::Stroke::new(
+                        if response.has_focus() { 1.5 } else { 1.0 },
+                        egui::Color32::from(ink),
+                    ),
+                    egui::StrokeKind::Inside,
                 );
-            }
-            response
-        })
-        .inner
+                if !unit.is_empty() {
+                    components::caption(ui, unit);
+                }
+                (response, ink)
+            })
+            .inner;
+        // The warning is its own line inside this vertical stack. In the
+        // field row it widened the right drawer past its rect, and the
+        // center panel painted over the overflow.
+        if let Some(message) = warning {
+            ui.label(
+                egui::RichText::new(message)
+                    .size(TYPE.small)
+                    .color(egui::Color32::from(ink)),
+            );
+        }
+        response
     })
     .inner
 }
