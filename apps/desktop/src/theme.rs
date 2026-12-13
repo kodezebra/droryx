@@ -8,9 +8,27 @@ use ui_kit::tokens::{Palette, Rgb};
 use ui_shell::egui;
 
 /// Desktop display density. The desk is mouse-first, not touch-first, so
-/// the whole UI renders at 92%: nominal token sizes are unchanged (the
-/// 13px table floor still holds in points), perceived size drops ~8%.
-pub const DESKTOP_ZOOM: f32 = 0.92;
+/// the whole UI renders slightly under 100% by default: nominal token
+/// sizes are unchanged (the 13px table floor still holds in points),
+/// perceived size drops a few percent. Adjustable from the status bar.
+pub const DESKTOP_ZOOM: f32 = 0.95;
+pub const ZOOM_STEPS: &[f32] = &[0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15];
+
+/// One step up/down the zoom ladder from `current`, clamped at the ends.
+pub fn step_zoom(current: f32, up: bool) -> f32 {
+    let nearest = ZOOM_STEPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, z)| ((**z - current).abs() * 1000.0) as i64)
+        .map(|(i, _)| i)
+        .unwrap_or(ZOOM_STEPS.len() - 1);
+    let next = if up {
+        (nearest + 1).min(ZOOM_STEPS.len() - 1)
+    } else {
+        nearest.saturating_sub(1)
+    };
+    ZOOM_STEPS[next]
+}
 
 /// Light is the default — Nordic Mist: cool-neutral canvas, white cards,
 /// deep indigo ink as the one brand accent, coral-ink as the warning role
@@ -123,8 +141,8 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// Apply the desktop density zoom. Call with [`install_fonts`] wherever the
 /// shell (re)installs the product display setup.
-pub fn apply_zoom(ctx: &egui::Context) {
-    ctx.set_zoom_factor(DESKTOP_ZOOM);
+pub fn apply_zoom(ctx: &egui::Context, zoom: f32) {
+    ctx.set_zoom_factor(zoom);
 }
 
 pub fn palette_for(theme: ui_kit::theme::Theme) -> (&'static Palette, bool) {
@@ -195,5 +213,16 @@ mod tests {
     #[test]
     fn contrast_palette_is_readable() {
         assert_roles(&CONTRAST);
+    }
+
+    #[test]
+    fn zoom_steps_walk_and_clamp() {
+        assert_eq!(step_zoom(DESKTOP_ZOOM, true), 1.0);
+        assert_eq!(step_zoom(DESKTOP_ZOOM, false), 0.90);
+        assert_eq!(step_zoom(1.15, true), 1.15);
+        assert_eq!(step_zoom(0.80, false), 0.80);
+        // An off-ladder saved value steps from its nearest rung.
+        assert_eq!(step_zoom(0.92, true), 0.95);
+        assert_eq!(step_zoom(0.92, false), 0.85);
     }
 }

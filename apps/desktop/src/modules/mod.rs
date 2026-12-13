@@ -172,6 +172,15 @@ pub(crate) fn chip_toggle(ui: &mut egui::Ui, label: &str, active: bool) -> bool 
     } else {
         ui.visuals().widgets.inactive.bg_fill
     };
+    // Minimum width from the actual glyphs: with width 0, egui squeezes the
+    // last chip in a wrapped row into the leftover pixels and the label
+    // stacks one character per line. A measured floor makes the chip drop
+    // whole to the next line instead.
+    let min_width = measured_min_width(
+        ui,
+        &text,
+        egui::FontId::new(TYPE.small, egui::FontFamily::Proportional),
+    );
     ui.scope(|ui| {
         components::focus_ring(ui);
         ui.add(
@@ -182,17 +191,29 @@ pub(crate) fn chip_toggle(ui: &mut egui::Ui, label: &str, active: bool) -> bool 
             }))
             .fill(fill)
             .corner_radius(egui::CornerRadius::same(u8::MAX))
-            .min_size(egui::vec2(0.0, 38.0)),
+            .min_size(egui::vec2(min_width, 38.0)),
         )
     })
     .inner
     .clicked()
 }
 
+/// Measured minimum width for a button label: glyphs plus button padding
+/// (and slack). Used as `min_size` width so wrapped rows move the whole
+/// button to the next line instead of squeezing its text vertical.
+fn measured_min_width(ui: &egui::Ui, label: &str, font: egui::FontId) -> f32 {
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    text_width + ui.spacing().button_padding.x * 2.0 + 8.0
+}
+
 /// Local button kit. `ui-kit` owns the primary action; everything else in
 /// the product goes through these so no screen invents a bare `egui::Button`
-/// with a sub-44px height or an off-palette fill. Every action is 44px tall
-/// (the touch floor); rows are 44px too because the button is the row.
+/// with a sub-density height or an off-palette fill. Desktop density:
+/// 40px actions, 38px chips.
 fn styled_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -201,6 +222,11 @@ fn styled_button(
     stroke: egui::Stroke,
     ink: egui::Color32,
 ) -> egui::Response {
+    let min_width = if width > 0.0 {
+        width
+    } else {
+        measured_min_width(ui, label, egui::FontId::new(TYPE.button, theme::semibold()))
+    };
     ui.scope(|ui| {
         components::focus_ring(ui);
         ui.add(
@@ -213,7 +239,7 @@ fn styled_button(
             .fill(fill)
             .stroke(stroke)
             .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-            .min_size(egui::vec2(width, 40.0)),
+            .min_size(egui::vec2(min_width, 40.0)),
         )
     })
     .inner
@@ -224,6 +250,8 @@ fn styled_button(
 /// over ui-kit's 44px `primary_button` — this desk is mouse-first.
 pub(crate) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let palette = theme::current(ui.ctx());
+    let min_width =
+        measured_min_width(ui, label, egui::FontId::new(TYPE.button, theme::semibold()));
     ui.scope(|ui| {
         components::focus_ring(ui);
         ui.add(
@@ -236,7 +264,7 @@ pub(crate) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
             .fill(palette.accent)
             .stroke(egui::Stroke::NONE)
             .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-            .min_size(egui::vec2(0.0, 40.0)),
+            .min_size(egui::vec2(min_width, 40.0)),
         )
     })
     .inner

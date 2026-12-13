@@ -89,7 +89,7 @@ The shipped pairing is **Plus Jakarta Sans** (static Regular/Medium/SemiBold ins
 | heading | 22px | 600 | section titles |
 | kpi / total | 30 / 34px | 700 | figures, amount due |
 
-Line-height 1.5; body text max ~70 characters; nothing below 13px. Never truncate a name, dose, drug strength or identifier. The product renders at a fixed desktop zoom of 0.92 (`DESKTOP_ZOOM` in `theme.rs`): nominal sizes above are unchanged, perceived size drops ~8% (body reads ~14.7px), which buys table density without breaching any floor in points.
+Line-height 1.5; body text max ~70 characters; nothing below 13px. Never truncate a name, dose, drug strength or identifier. The product renders at a desktop zoom defaulting to 0.95 (`DESKTOP_ZOOM` in `theme.rs`), adjustable from the status-bar stepper in 5% steps (80–115%, persisted in settings): nominal sizes above are unchanged, perceived size drops slightly, which buys table density without breaching any floor in points. Wrapped chip/button rows size from measured label widths, so a chip that does not fit drops whole to the next line — never squeezed vertical.
 
 ## 6. Space, radius, density
 

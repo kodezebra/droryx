@@ -57,7 +57,7 @@ impl ClinicShell {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         if !self.fonts_applied {
             theme::install_fonts(ui.ctx());
-            theme::apply_zoom(ui.ctx());
+            theme::apply_zoom(ui.ctx(), self.state.zoom);
             self.fonts_applied = true;
         }
         if self.state.theme_dirty {
@@ -66,9 +66,17 @@ impl ClinicShell {
             // Palette install resets fonts to ui-kit's Inter stack; re-lead
             // with the product typeface and density.
             theme::install_fonts(ui.ctx());
-            theme::apply_zoom(ui.ctx());
+            theme::apply_zoom(ui.ctx(), self.state.zoom);
             self.state.theme_dirty = false;
             self.state.settings.theme = Some(self.state.theme.name().to_owned());
+            if let Err(e) = config::save(&self.settings_path, &self.state.settings) {
+                self.state.notice = Some(format!("Could not save settings: {e}"));
+            }
+        }
+        if self.state.zoom_dirty {
+            theme::apply_zoom(ui.ctx(), self.state.zoom);
+            self.state.zoom_dirty = false;
+            self.state.settings.zoom = Some(self.state.zoom);
             if let Err(e) = config::save(&self.settings_path, &self.state.settings) {
                 self.state.notice = Some(format!("Could not save settings: {e}"));
             }
@@ -561,6 +569,23 @@ impl ClinicShell {
                 }
             }
         }
+        // Display zoom stepper: compact chrome (32px in the 36px bar), the
+        // one place density is user-adjustable. Steps persist to settings.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACING.xs;
+            if zoom_button(ui, "−").on_hover_text("Zoom out").clicked() {
+                self.state.zoom = theme::step_zoom(self.state.zoom, false);
+                self.state.zoom_dirty = true;
+            }
+            ui.label(
+                egui::RichText::new(format!("{:.0}%", self.state.zoom * 100.0)).size(TYPE.status),
+            )
+            .on_hover_text("Display zoom");
+            if zoom_button(ui, "+").on_hover_text("Zoom in").clicked() {
+                self.state.zoom = theme::step_zoom(self.state.zoom, true);
+                self.state.zoom_dirty = true;
+            }
+        });
         if let Some(notice) = self.state.notice.take() {
             regions::status_item(
                 ui,
@@ -577,6 +602,29 @@ impl ClinicShell {
             );
         });
     }
+}
+
+/// Compact 32px stepper key for the status bar's zoom control. The bar is
+/// 36px chrome (list density), so this is the one documented exception to
+/// the 40px desktop action height.
+fn zoom_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let palette = kit_theme::current(ui.ctx());
+    ui.scope(|ui| {
+        components::focus_ring(ui);
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .size(TYPE.body)
+                    .family(kit_theme::semibold())
+                    .color(palette.text),
+            )
+            .fill(palette.surface)
+            .stroke(egui::Stroke::new(1.0, palette.border_strong))
+            .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+            .min_size(egui::vec2(32.0, 32.0)),
+        )
+    })
+    .inner
 }
 
 /// Segmented control reused by the chart's reference-pane filter.
