@@ -1,4 +1,6 @@
-use super::{Module, hint, primary_button, quiet_button, status_badge, text_field};
+use super::{
+    Module, hint, primary_button, quiet_button, secondary_button, status_badge, text_field,
+};
 use crate::state::{ModuleId, State};
 use egui_extras::{Column, TableBuilder};
 use ui_kit::components;
@@ -32,6 +34,12 @@ impl Module for Pharmacy {
                 }
             }
             components::caption(ui, "Pharmacy · give medicine · no payments here");
+            if secondary_button(ui, "Print Rx").clicked() {
+                match crate::print::send_rx(&*state) {
+                    Ok(route) => state.notice = Some(route.message()),
+                    Err(e) => state.notice = Some(e.to_string()),
+                }
+            }
         });
 
         ui.add_space(SPACING.md);

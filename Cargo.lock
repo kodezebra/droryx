@@ -467,6 +467,7 @@ dependencies = [
  "config",
  "egui_extras",
  "money",
+ "printing",
  "rusqlite",
  "serde",
  "storage",
@@ -2290,6 +2291,11 @@ name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
+
+[[package]]
+name = "printing"
+version = "0.1.0"
+source = "git+https://github.com/kodezebra/zedko-shared?rev=c5697ea5c028f1f50fa104892a8633b70fc33f49#c5697ea5c028f1f50fa104892a8633b70fc33f49"
 
 [[package]]
 name = "proc-macro-crate"

@@ -311,6 +311,9 @@ impl Station {
 pub struct State {
     pub store: Store,
     pub settings: Settings,
+    /// The owner edited the printed letterhead; the shell writes settings.json
+    /// at the end of the frame instead of on every keystroke inside a module.
+    pub settings_dirty: bool,
     pub currency: Currency,
     pub theme: Theme,
     pub theme_dirty: bool,
@@ -433,6 +436,7 @@ impl State {
         let mut state = Self {
             store,
             settings,
+            settings_dirty: false,
             currency,
             theme,
             theme_dirty: false,

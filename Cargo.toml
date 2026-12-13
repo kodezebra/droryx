@@ -20,6 +20,7 @@ storage = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c0
 config = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 app-boot = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 money = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+printing = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }

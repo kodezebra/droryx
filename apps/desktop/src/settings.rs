@@ -8,6 +8,14 @@ pub struct Settings {
     pub clinic_name: Option<String>,
     pub currency: Option<String>,
     pub zoom: Option<f32>,
+    /// The lines a clinic puts under its name on paper. Blank means "not set
+    /// yet" and leaves the line out rather than printing empty punctuation.
+    pub address: String,
+    pub phone: String,
+    pub tax_number: String,
+    /// The closing line on a printed document. Blank still leaves a finished
+    /// page; unlike a shop receipt, a clinical document needs no slogan.
+    pub footer: String,
 }
 
 impl Settings {
@@ -35,5 +43,43 @@ impl Settings {
 
     pub fn clinic_name(&self) -> &str {
         self.clinic_name.as_deref().unwrap_or("Zedko Clinic")
+    }
+
+    pub fn address(&self) -> &str {
+        self.address.trim()
+    }
+
+    pub fn phone(&self) -> &str {
+        self.phone.trim()
+    }
+
+    pub fn tax_number(&self) -> &str {
+        self.tax_number.trim()
+    }
+
+    pub fn footer(&self) -> &str {
+        self.footer.trim()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_settings_file_written_before_letterhead_still_opens() {
+        let path = std::env::temp_dir().join(format!(
+            "clinic-letterhead-test-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, r#"{"clinic_name":"Nakawa Clinic","theme":"light"}"#)
+            .expect("old settings");
+        let settings: Settings = config::load_or_default(&path).expect("load");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(settings.clinic_name(), "Nakawa Clinic");
+        assert_eq!(settings.address(), "");
+        assert_eq!(settings.phone(), "");
+        assert_eq!(settings.tax_number(), "");
+        assert_eq!(settings.footer(), "");
     }
 }
