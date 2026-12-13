@@ -427,6 +427,8 @@ pub struct State {
     pub sync_listener_key: Option<(bool, String, u16, String)>,
     pub sync_peers: Vec<crate::db::SyncPeer>,
     pub sync_peer_draft: crate::sync::PeerDraft,
+    pub firewall: crate::firewall::Service,
+    pub firewall_allow_requested: bool,
 }
 
 impl State {
@@ -545,6 +547,8 @@ impl State {
                 port: crate::sync::config::DEFAULT_PORT.to_string(),
                 ..crate::sync::PeerDraft::default()
             },
+            firewall: crate::firewall::Service::new(),
+            firewall_allow_requested: false,
         };
         state.refresh()?;
         Ok(state)
@@ -573,6 +577,18 @@ impl State {
     /// Called once per frame. Drains worker events and keeps the listener in
     /// step with Settings. A newly applied page refreshes the visible screens.
     pub fn sync_tick(&mut self) {
+        let port = self
+            .settings
+            .sync
+            .enabled
+            .then(|| self.settings.sync.port());
+        self.firewall.sync(port);
+        self.firewall.poll();
+        if self.firewall_allow_requested {
+            self.firewall_allow_requested = false;
+            self.firewall.allow();
+        }
+
         let mut applied = 0;
         for event in self.sync_service.drain() {
             let crate::sync::SyncEvent::Status(status) = event;
