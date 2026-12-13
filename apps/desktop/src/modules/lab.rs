@@ -25,7 +25,7 @@ impl Module for Lab {
             state,
         );
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if primary_button(ui, "Serve next").clicked() {
                 if let Err(e) = state.serve_next() {
                     state.notice = Some(e.to_string());
@@ -63,10 +63,10 @@ impl Module for Lab {
                 .id_salt("lab_queue")
                 .striped(true)
                 .resizable(false)
-                .column(Column::initial(170.0).at_least(120.0))
+                .column(Column::initial(120.0).at_least(80.0))
                 .column(Column::remainder())
-                .column(Column::initial(300.0).at_least(200.0))
-                .column(Column::initial(290.0).at_least(230.0))
+                .column(Column::initial(190.0).at_least(120.0))
+                .column(Column::initial(180.0).at_least(140.0))
                 .header(32.0, |mut header| {
                     header.col(|ui| components::table_header(ui, "Patient"));
                     header.col(|ui| components::table_header(ui, "Test"));
@@ -74,7 +74,9 @@ impl Module for Lab {
                     header.col(|ui| components::table_header(ui, ""));
                 })
                 .body(|body| {
-                    body.rows(40.0, queue.len(), |mut row| {
+                    // Taller rows: the action cell stacks Sample taken /
+                    // Enter result over Open, and the status cell wraps badges.
+                    body.rows(80.0, queue.len(), |mut row| {
                         let (visit_id, patient, line) = &queue[row.index()];
                         let pinned = state.pinned_visit.as_deref() == Some(visit_id.as_str());
                         let request_status = if pinned {
@@ -86,10 +88,13 @@ impl Module for Lab {
                         };
                         row.col(|ui| {
                             let marker = if pinned { "▸ " } else { "" };
-                            ui.label(components::numeric(format!("{marker}{patient}")));
+                            let label = components::numeric(format!("{marker}{patient}"));
+                            ui.add(egui::Label::new(label).truncate())
+                                .on_hover_text(patient);
                         });
                         row.col(|ui| {
-                            ui.label(components::semibold(&line.name));
+                            ui.add(egui::Label::new(components::semibold(&line.name)).truncate())
+                                .on_hover_text(&line.name);
                         });
                         row.col(|ui| {
                             ui.horizontal_wrapped(|ui| {
@@ -111,7 +116,9 @@ impl Module for Lab {
                         row.col(|ui| {
                             let palette = theme::current(ui.ctx());
                             let can_sample = !line.collect_before || !line.needs_payment();
-                            ui.horizontal(|ui| {
+                            // Stacked: the sample button and Open together
+                            // overflowed a narrow center column.
+                            ui.vertical(|ui| {
                                 match request_status.as_deref() {
                                     Some("in_progress") => {
                                         if primary_button(ui, "Enter result").clicked() {

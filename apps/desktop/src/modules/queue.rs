@@ -28,7 +28,7 @@ impl Module for Queue {
         );
 
         components::section_title(ui, "Check in");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let search_width = (ui.available_width() - 166.0).max(180.0);
             components::search_field_sized(
                 ui,
@@ -62,11 +62,14 @@ impl Module for Queue {
                     }
                     1 => {
                         text_field(ui, &mut state.new_phone, "Phone", 200.0);
+                        // Clamped to the center: a fixed 420px field pushed
+                        // past the right edge on narrow windows.
+                        let allergies_width = 420.0_f32.min(ui.available_width());
                         text_field(
                             ui,
                             &mut state.new_allergies,
                             "Allergies (leave blank if none)",
-                            420.0,
+                            allergies_width,
                         );
                         ui.horizontal(|ui| {
                             if quiet_button(ui, "← Back").clicked() {
@@ -120,7 +123,7 @@ impl Module for Queue {
             } else {
                 components::card(ui, |ui| {
                     for p in matching {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(components::semibold(p.full_name.clone()));
                             if !p.phone.is_empty() {
                                 ui.label(&p.phone);
@@ -247,7 +250,7 @@ fn column_ui(ui: &mut egui::Ui, state: &mut State, label: &str, cards: &[BoardCa
         components::card(ui, |ui| {
             for card in cards {
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(components::numeric(format!("#{}", card.queue_no)));
                         ui.label(components::semibold(card.patient.clone()));
                     });

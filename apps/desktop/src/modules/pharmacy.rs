@@ -25,7 +25,7 @@ impl Module for Pharmacy {
             state,
         );
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if primary_button(ui, "Serve next").clicked() {
                 if let Err(e) = state.serve_next() {
                     state.notice = Some(e.to_string());
@@ -52,11 +52,11 @@ impl Module for Pharmacy {
                 .id_salt("pharmacy_queue")
                 .striped(true)
                 .resizable(false)
-                .column(Column::initial(170.0).at_least(120.0))
+                .column(Column::initial(130.0).at_least(90.0))
                 .column(Column::remainder())
-                .column(Column::initial(250.0).at_least(180.0))
-                .column(Column::initial(180.0).at_least(150.0))
-                .column(Column::initial(260.0).at_least(220.0))
+                .column(Column::initial(180.0).at_least(120.0))
+                .column(Column::initial(150.0).at_least(110.0))
+                .column(Column::initial(180.0).at_least(140.0))
                 .header(32.0, |mut header| {
                     header.col(|ui| components::table_header(ui, "Patient"));
                     header.col(|ui| components::table_header(ui, "Medicine"));
@@ -65,7 +65,10 @@ impl Module for Pharmacy {
                     header.col(|ui| components::table_header(ui, ""));
                 })
                 .body(|body| {
-                    body.rows(52.0, queue.len(), |mut row| {
+                    // Taller rows: the action cell stacks Give medicine over
+                    // Open, and the status cell can wrap several badges, so a
+                    // compact 52px row would clip them at narrow widths.
+                    body.rows(92.0, queue.len(), |mut row| {
                         let (visit_id, patient, line) = &queue[row.index()];
                         let pinned = state.pinned_visit.as_deref() == Some(visit_id.as_str());
                         let left = line.quantity_left();
@@ -93,11 +96,16 @@ impl Module for Pharmacy {
 
                         row.col(|ui| {
                             let marker = if pinned { "▸ " } else { "" };
-                            ui.label(components::numeric(format!("{marker}{patient}")));
+                            let label = components::numeric(format!("{marker}{patient}"));
+                            ui.add(egui::Label::new(label).truncate())
+                                .on_hover_text(patient);
                         });
                         row.col(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(components::semibold(&line.name));
+                                ui.add(
+                                    egui::Label::new(components::semibold(&line.name)).truncate(),
+                                )
+                                .on_hover_text(&line.name);
                                 let dose =
                                     format!("{} {}", line.dose.trim(), line.instructions.trim())
                                         .trim()
@@ -137,7 +145,9 @@ impl Module for Pharmacy {
                         });
                         row.col(|ui| {
                             if line.quantity_prescribed > 0 {
-                                ui.horizontal(|ui| {
+                                // Wrapped so the caption and field drop to a
+                                // second line instead of overflowing the cell.
+                                ui.horizontal_wrapped(|ui| {
                                     components::caption(ui, "Give:");
                                     let draft =
                                         state.give_drafts.entry(line.id.clone()).or_default();
@@ -149,7 +159,9 @@ impl Module for Pharmacy {
                         row.col(|ui| {
                             let palette = theme::current(ui.ctx());
                             let can_give = !expired && !pay_first;
-                            ui.horizontal(|ui| {
+                            // Stacked: side by side these two buttons need
+                            // ~210px and overflowed a narrow center column.
+                            ui.vertical(|ui| {
                                 if ui
                                     .add_enabled(
                                         can_give,
