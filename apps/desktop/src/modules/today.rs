@@ -38,7 +38,9 @@ impl Module for Today {
             ("Waiting", waiting.to_string()),
             ("At counter", at_counter.to_string()),
         ];
-        let columns = if ui.available_width() >= 680.0 { 5 } else { 2 };
+        // Each stat card has a 128px minimum plus 32px of card padding. Below
+        // ~860px five cards overflow their columns, so fall back to two.
+        let columns = if ui.available_width() >= 860.0 { 5 } else { 2 };
         for row in cards.chunks(columns) {
             ui.columns(row.len(), |cells| {
                 for (cell, (label, value)) in cells.iter_mut().zip(row.iter()) {
@@ -77,7 +79,8 @@ impl Module for Today {
                                 ui.label(components::numeric(format!("#{}", v.queue_no)));
                             });
                             row.col(|ui| {
-                                ui.label(&v.patient_name);
+                                ui.add(egui::Label::new(&v.patient_name).truncate())
+                                    .on_hover_text(&v.patient_name);
                             });
                             row.col(|ui| {
                                 status_badge(ui, &v.status);

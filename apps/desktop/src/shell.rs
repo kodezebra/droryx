@@ -174,7 +174,7 @@ impl ClinicShell {
 
         regions::status(ui, |ui| self.status(ui));
         egui::Panel::top("clinic_topbar")
-            .exact_size(48.0)
+            .exact_size(56.0)
             .show(ui, |ui| self.top_bar(ui));
 
         // One navigation mechanism: the station rail. The top bar only holds
@@ -248,10 +248,11 @@ impl ClinicShell {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        // Panel inset: 16px horizontal so the clinic name never sits flush
-        // against the station rail, 4px vertical inside the 52px bar.
+        // 56px bar: 16px horizontal so the clinic name never sits flush
+        // against the station rail, 8px vertical so the 40px controls keep
+        // breathing room above and below instead of filling the bar edge to edge.
         egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.xs as i8))
+            .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.sm as i8))
             .show(ui, |ui| self.top_bar_inner(ui));
     }
 

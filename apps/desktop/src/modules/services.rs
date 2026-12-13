@@ -93,11 +93,11 @@ impl Module for Services {
                     .striped(true)
                     .resizable(false)
                     .column(Column::remainder())
-                    .column(Column::initial(210.0).at_least(150.0))
-                    .column(Column::initial(120.0).at_least(96.0))
-                    .column(Column::initial(120.0).at_least(96.0))
-                    .column(Column::initial(120.0).at_least(96.0))
-                    .column(Column::initial(210.0).at_least(180.0))
+                    .column(Column::initial(130.0).at_least(80.0))
+                    .column(Column::initial(100.0).at_least(64.0))
+                    .column(Column::initial(100.0).at_least(64.0))
+                    .column(Column::initial(100.0).at_least(64.0))
+                    .column(Column::initial(150.0).at_least(120.0))
                     .header(32.0, |mut header| {
                         header.col(|ui| components::table_header(ui, "Service"));
                         header.col(|ui| components::table_header(ui, "Kind"));
@@ -107,10 +107,13 @@ impl Module for Services {
                         header.col(|ui| components::table_header(ui, ""));
                     })
                     .body(|body| {
-                        body.rows(40.0, visible.len(), |mut row| {
+                        // The Kind cell may wrap several badges and the
+                        // action cell stacks Edit over Archive, so compact
+                        // 40px rows would clip them on a narrow center.
+                        body.rows(72.0, visible.len(), |mut row| {
                             let s = &visible[row.index()];
                             row.col(|ui| {
-                                ui.label(components::semibold(&s.name))
+                                ui.add(egui::Label::new(components::semibold(&s.name)).truncate())
                                     .on_hover_text(&s.name);
                             });
                             row.col(|ui| {
@@ -170,7 +173,9 @@ impl Module for Services {
                                         Icon::named("settings-2").unwrap_or(Icon::SETTINGS);
                                     let palette = theme::current(ui.ctx());
                                     let ink = egui::Color32::from(palette.text);
-                                    ui.horizontal(|ui| {
+                                    // Stacked so the pair fits a narrow action
+                                    // column instead of overflowing it.
+                                    ui.vertical(|ui| {
                                         let resp = ui.add(
                                             egui::Button::image_and_text(
                                                 edit_icon.image(18.0, ink),
@@ -182,7 +187,7 @@ impl Module for Services {
                                                 egui::Color32::from(palette.border_strong),
                                             ))
                                             .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-                                            .min_size(egui::vec2(0.0, 40.0)),
+                                            .min_size(egui::vec2(0.0, 34.0)),
                                         );
                                         let clicked = resp.clicked();
                                         resp.on_hover_text(format!("Edit {}", s.name));

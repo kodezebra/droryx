@@ -25,7 +25,7 @@ impl Module for Chart {
             );
             return;
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(components::semibold(format!(
                 "{} · {} y · {}",
                 patient.full_name,

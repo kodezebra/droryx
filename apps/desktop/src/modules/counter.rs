@@ -27,7 +27,7 @@ impl Module for Counter {
             state,
         );
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if primary_button(ui, "Serve next").clicked() {
                 if let Err(e) = state.serve_next() {
                     state.notice = Some(e.to_string());
@@ -86,11 +86,11 @@ impl Module for Counter {
                     .id_salt("counter_queue")
                     .striped(true)
                     .resizable(false)
-                    .column(Column::initial(180.0).at_least(120.0))
+                    .column(Column::initial(140.0).at_least(96.0))
                     .column(Column::remainder())
-                    .column(Column::initial(150.0).at_least(110.0))
-                    .column(Column::initial(120.0).at_least(96.0))
-                    .column(Column::initial(96.0).at_least(88.0))
+                    .column(Column::initial(130.0).at_least(96.0))
+                    .column(Column::initial(110.0).at_least(80.0))
+                    .column(Column::initial(96.0).at_least(80.0))
                     .header(32.0, |mut header| {
                         header.col(|ui| components::table_header(ui, "Patient"));
                         header.col(|ui| components::table_header(ui, "Item"));
@@ -109,10 +109,15 @@ impl Module for Counter {
                                 } else {
                                     ""
                                 };
-                                ui.label(components::numeric(format!("{marker}{patient}")));
+                                let label = components::numeric(format!("{marker}{patient}"));
+                                ui.add(egui::Label::new(label).truncate())
+                                    .on_hover_text(patient);
                             });
                             row.col(|ui| {
-                                ui.label(components::semibold(&line.name));
+                                ui.add(
+                                    egui::Label::new(components::semibold(&line.name)).truncate(),
+                                )
+                                .on_hover_text(&line.name);
                             });
                             row.col(|ui| {
                                 status_badge(ui, line.status());
@@ -148,7 +153,9 @@ impl Module for Counter {
         let lines = state.lines.clone();
         components::card(ui, |ui| {
             for line in &lines {
-                ui.horizontal(|ui| {
+                // Wrapped: a long item name plus its status badge and amount
+                // overflowed the center on a narrow window.
+                ui.horizontal_wrapped(|ui| {
                     let mut checked = state.selected.contains(&line.id);
                     if ui.checkbox(&mut checked, line.name.as_str()).changed() {
                         state.toggle(&line.id);

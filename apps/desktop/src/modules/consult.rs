@@ -127,7 +127,7 @@ fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
             } else {
                 for lab in labs {
                     let flag = super::result_flag_word(&lab.abnormal_flag);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(components::semibold(lab.display_name));
                         if !flag.is_empty() {
                             let palette = theme::current(ui.ctx());
@@ -361,7 +361,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
         let mut remove_diagnosis = None;
         for (code, description) in &state.diagnoses {
             let code_owned = code.clone();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 status_badge(ui, code);
                 ui.label(description);
                 if components::icon_button(ui, Icon::CLOSE, 38.0)
@@ -612,7 +612,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 }
                 let order = &mut state.order_drafts[index];
                 let kind = order.kind.clone();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(components::semibold(order.name.clone()))
                         .on_hover_text(&kind);
                     // Dose and duration belong to a prescription, not a test.
