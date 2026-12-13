@@ -125,6 +125,12 @@ impl Module for Pharmacy {
                                     if !allergy.is_empty() {
                                         status_badge(ui, &format!("ALLERGY: {allergy}"));
                                     }
+                                    if let Some(allergen) = state.allergy_conflict(&line.name) {
+                                        status_badge(
+                                            ui,
+                                            &format!("CHECK ALLERGY: {allergen} vs {}", line.name),
+                                        );
+                                    }
                                     if let Some(word) = stock.as_deref() {
                                         if !word.is_empty() {
                                             if word.starts_with("Stock ") {

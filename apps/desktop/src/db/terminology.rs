@@ -48,12 +48,31 @@ pub struct DrugHit {
     pub catalog_ref: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct AllergenHit {
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub synonyms: String,
+}
+
+/// One drug -> its relevant allergen terms, loaded at boot so a consultation
+/// never queries SQLite just to show a safety warning.
+#[derive(Debug, Clone)]
+struct AllergyRule {
+    drug_code: String,
+    drug_name: String,
+    catalog_ref: Option<String>,
+    terms: Vec<(String, String)>, // (canonical name, lowercase searchable text)
+}
+
 /// Read-only terminology store with a boot-time top-50 in-memory cache,
 /// hot-tier FTS5 search, and optional cold-tier fallback.
 pub struct TerminologyStore {
     hot_conn: Connection,
     cold_conn: Option<Connection>,
     top_50_cache: Vec<DiagnosisHit>,
+    allergy_rules: Vec<AllergyRule>,
 }
 
 impl TerminologyStore {
@@ -67,10 +86,12 @@ impl TerminologyStore {
             _ => None,
         };
         let top_50_cache = load_top_50(&hot_conn)?;
+        let allergy_rules = load_allergy_rules(&hot_conn);
         Ok(Self {
             hot_conn,
             cold_conn,
             top_50_cache,
+            allergy_rules,
         })
     }
 
@@ -80,10 +101,12 @@ impl TerminologyStore {
         let hot_conn = Connection::open_in_memory()?;
         hot_conn.execute_batch(include_str!("terminology_schema.sql"))?;
         let top_50_cache = load_top_50(&hot_conn)?;
+        let allergy_rules = load_allergy_rules(&hot_conn);
         Ok(Self {
             hot_conn,
             cold_conn: None,
             top_50_cache,
+            allergy_rules,
         })
     }
 
@@ -248,6 +271,143 @@ impl TerminologyStore {
             "SELECT t.code, t.name, t.synonyms, t.unit, t.ref_range, t.quick_picks, t.catalog_ref FROM lab_tests_hot_fts f JOIN lab_tests_hot t ON t.rowid = f.rowid WHERE lab_tests_hot_fts MATCH ?1 ORDER BY t.usage_rank ASC LIMIT 1",
             params![fts], map_lab_hit).ok()
     }
+
+    /// Structured allergen vocabulary for patient records. Drug classes come
+    /// first so the safety-relevant entries are always visible on a blank query.
+    pub fn search_allergens(&self, query: &str, limit: usize) -> Result<Vec<AllergenHit>> {
+        if !table_exists(&self.hot_conn, "allergens_hot") {
+            return Ok(Vec::new());
+        }
+        let trimmed = query.trim();
+        let sql = if trimmed.is_empty() {
+            "SELECT code, name, category, synonyms FROM allergens_hot \
+             ORDER BY CASE category WHEN 'Drug' THEN 0 WHEN 'Food' THEN 1 ELSE 2 END, name LIMIT ?1"
+                .to_owned()
+        } else {
+            "SELECT t.code, t.name, t.category, t.synonyms FROM allergens_hot_fts f \
+             JOIN allergens_hot t ON t.rowid = f.rowid WHERE allergens_hot_fts MATCH ?1 \
+             ORDER BY t.name LIMIT ?2"
+                .to_owned()
+        };
+        let mut stmt = self.hot_conn.prepare(&sql)?;
+        let rows = if trimmed.is_empty() {
+            stmt.query_map(params![limit as i64], map_allergen_hit)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            stmt.query_map(
+                params![build_fts_prefix_query(trimmed), limit as i64],
+                map_allergen_hit,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Ok(rows)
+    }
+
+    /// Advisory only: returns the canonical allergen that conflicts with a
+    /// drug, or None. Never blocks an order — the clinician decides.
+    pub fn allergy_conflict(&self, drug_label: &str, allergies: &str) -> Option<String> {
+        if allergies.trim().is_empty() || self.allergy_rules.is_empty() {
+            return None;
+        }
+        let label = drug_label.trim().to_lowercase();
+        if label.is_empty() {
+            return None;
+        }
+        let noted = allergies.to_lowercase();
+        for rule in &self.allergy_rules {
+            let named = rule.drug_name.to_lowercase();
+            let matched = rule.drug_code.eq_ignore_ascii_case(&label)
+                || rule
+                    .catalog_ref
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&label))
+                || named == label
+                || named.contains(&label)
+                || label.contains(&named);
+            if !matched {
+                continue;
+            }
+            for (name, packed) in &rule.terms {
+                if packed
+                    .split('|')
+                    .any(|term| term.len() > 2 && noted.contains(term))
+                {
+                    return Some(name.clone());
+                }
+            }
+        }
+        None
+    }
+}
+
+fn table_exists(conn: &Connection, table: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![table],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+fn map_allergen_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AllergenHit> {
+    Ok(AllergenHit {
+        code: row.get(0)?,
+        name: row.get(1)?,
+        category: row.get(2)?,
+        synonyms: row.get(3)?,
+    })
+}
+
+fn load_allergy_rules(conn: &Connection) -> Vec<AllergyRule> {
+    if !table_exists(conn, "allergen_crosswalk") {
+        return Vec::new();
+    }
+    let sql = "SELECT d.code, d.name, d.catalog_ref, a.name, a.synonyms \
+               FROM allergen_crosswalk x \
+               JOIN drugs_hot d ON d.code = x.drug_code \
+               JOIN allergens_hot a ON a.code = x.allergen_code";
+    let mut stmt = match conn.prepare(sql) {
+        Ok(stmt) => stmt,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    }) {
+        Ok(rows) => rows,
+        Err(_) => return Vec::new(),
+    };
+    let mut rules: Vec<AllergyRule> = Vec::new();
+    for row in rows.flatten() {
+        let (code, name, catalog_ref, allergen, synonyms) = row;
+        let mut terms: Vec<String> = std::iter::once(allergen.to_lowercase())
+            .chain(
+                synonyms
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_lowercase),
+            )
+            .collect();
+        terms.sort();
+        terms.dedup();
+        if let Some(rule) = rules.iter_mut().find(|r| r.drug_code == code) {
+            rule.terms.push((allergen, terms.join("|")));
+        } else {
+            rules.push(AllergyRule {
+                drug_code: code,
+                drug_name: name,
+                catalog_ref,
+                terms: vec![(allergen, terms.join("|"))],
+            });
+        }
+    }
+    rules
 }
 
 fn load_top_50(conn: &Connection) -> Result<Vec<DiagnosisHit>> {
@@ -404,5 +564,25 @@ mod tests {
         assert!(hits.iter().any(|h| h.name == "Paracetamol"));
         let hits = store.search_lab_tests("cbc", 25).expect("search");
         assert!(hits.iter().any(|h| h.code == "58410-2"));
+    }
+
+    #[test]
+    fn allergen_search_and_drug_conflict_are_built_in() {
+        let store = TerminologyStore::open_in_memory_seeded().expect("seeded");
+        let hits = store.search_allergens("penicillin", 10).expect("allergens");
+        assert!(hits.iter().any(|h| h.code == "ALG-PEN"));
+        assert!(
+            store
+                .search_allergens("", 5)
+                .expect("top allergens")
+                .iter()
+                .all(|h| h.category == "Drug")
+        );
+        assert_eq!(
+            store.allergy_conflict("DRG-AMX", "Penicillins, Peanuts"),
+            Some("Penicillins".to_owned())
+        );
+        assert_eq!(store.allergy_conflict("DRG-PAR", "Penicillins"), None);
+        assert_eq!(store.allergy_conflict("DRG-AMX", ""), None);
     }
 }
