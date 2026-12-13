@@ -47,6 +47,27 @@ impl ClinicShell {
         commands.push(Command::new("Next patient", |s: &mut State| {
             s.next_patient()
         }));
+        commands.push(
+            Command::new("Zoom in", |s: &mut State| {
+                s.zoom = theme::step_zoom(s.zoom, true);
+                s.zoom_dirty = true;
+            })
+            .hint("Ctrl++"),
+        );
+        commands.push(
+            Command::new("Zoom out", |s: &mut State| {
+                s.zoom = theme::step_zoom(s.zoom, false);
+                s.zoom_dirty = true;
+            })
+            .hint("Ctrl+-"),
+        );
+        commands.push(
+            Command::new("Reset zoom", |s: &mut State| {
+                s.zoom = theme::DESKTOP_ZOOM;
+                s.zoom_dirty = true;
+            })
+            .hint("Ctrl+0"),
+        );
         commands
     }
 
@@ -118,6 +139,20 @@ impl ClinicShell {
             if i.modifiers.ctrl && i.key_pressed(egui::Key::T) {
                 self.state.theme = self.state.theme.flipped();
                 self.state.theme_dirty = true;
+            }
+            if i.modifiers.ctrl
+                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals))
+            {
+                self.state.zoom = theme::step_zoom(self.state.zoom, true);
+                self.state.zoom_dirty = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::Minus) {
+                self.state.zoom = theme::step_zoom(self.state.zoom, false);
+                self.state.zoom_dirty = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::Num0) {
+                self.state.zoom = theme::DESKTOP_ZOOM;
+                self.state.zoom_dirty = true;
             }
         });
         if let Some(station) = open {
@@ -240,10 +275,17 @@ impl ClinicShell {
     }
 
     fn patient_rail(&mut self, ui: &mut egui::Ui) {
-        // Panel inset (16h/12v) matching the workspace gutter language.
+        // Panel inset (16h/12v) matching the workspace gutter language, and
+        // its own scroll: a long visit's lines must never clip unreachable
+        // below the window edge. `auto_shrink(false)` keeps the rail width
+        // fixed when the scrollbar appears.
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.md as i8))
-            .show(ui, |ui| self.patient_rail_inner(ui));
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.patient_rail_inner(ui));
+            });
     }
 
     fn patient_rail_inner(&mut self, ui: &mut egui::Ui) {
@@ -417,7 +459,11 @@ impl ClinicShell {
     fn quick_drawer(&mut self, ui: &mut egui::Ui) {
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(SPACING.lg as i8, SPACING.md as i8))
-            .show(ui, |ui| self.quick_drawer_inner(ui));
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.quick_drawer_inner(ui));
+            });
     }
 
     fn quick_drawer_inner(&mut self, ui: &mut egui::Ui) {
@@ -569,23 +615,6 @@ impl ClinicShell {
                 }
             }
         }
-        // Display zoom stepper: compact chrome (32px in the 36px bar), the
-        // one place density is user-adjustable. Steps persist to settings.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SPACING.xs;
-            if zoom_button(ui, "−").on_hover_text("Zoom out").clicked() {
-                self.state.zoom = theme::step_zoom(self.state.zoom, false);
-                self.state.zoom_dirty = true;
-            }
-            ui.label(
-                egui::RichText::new(format!("{:.0}%", self.state.zoom * 100.0)).size(TYPE.status),
-            )
-            .on_hover_text("Display zoom");
-            if zoom_button(ui, "+").on_hover_text("Zoom in").clicked() {
-                self.state.zoom = theme::step_zoom(self.state.zoom, true);
-                self.state.zoom_dirty = true;
-            }
-        });
         if let Some(notice) = self.state.notice.take() {
             regions::status_item(
                 ui,
@@ -594,7 +623,45 @@ impl ClinicShell {
                 kit_theme::current(ui.ctx()).accent.into(),
             );
         }
+        // Zoom stepper at the extreme right end. `status_end` lays out
+        // right-to-left, so register + first: it lands flush to the edge,
+        // then the percentage (click resets to the default), then −, then
+        // the version left of the group. Percent is tabular mono at a fixed
+        // width so the group never jitters between 95% and 100%.
         regions::status_end(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = SPACING.xs;
+            if zoom_button(ui, "+")
+                .on_hover_text("Zoom in (Ctrl++)")
+                .clicked()
+            {
+                self.state.zoom = theme::step_zoom(self.state.zoom, true);
+                self.state.zoom_dirty = true;
+            }
+            let percent = ui
+                .add_sized(
+                    [48.0, 32.0],
+                    egui::Button::new(
+                        components::numeric(format!("{:.0}%", self.state.zoom * 100.0))
+                            .size(TYPE.status),
+                    )
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(egui::CornerRadius::same(u8::MAX)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Display zoom — click to reset to 95% (Ctrl+0)");
+            if percent.clicked() {
+                self.state.zoom = theme::DESKTOP_ZOOM;
+                self.state.zoom_dirty = true;
+            }
+            if zoom_button(ui, "−")
+                .on_hover_text("Zoom out (Ctrl+-)")
+                .clicked()
+            {
+                self.state.zoom = theme::step_zoom(self.state.zoom, false);
+                self.state.zoom_dirty = true;
+            }
+            ui.add_space(SPACING.md);
             ui.label(
                 egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .size(TYPE.status)
@@ -604,9 +671,9 @@ impl ClinicShell {
     }
 }
 
-/// Compact 32px stepper key for the status bar's zoom control. The bar is
-/// 36px chrome (list density), so this is the one documented exception to
-/// the 40px desktop action height.
+/// Compact 32px pill stepper key for the status bar's zoom control. The
+/// bar is 36px chrome (list density), so this is the one documented
+/// exception to the 40px desktop action height.
 fn zoom_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let palette = kit_theme::current(ui.ctx());
     ui.scope(|ui| {
@@ -620,11 +687,12 @@ fn zoom_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
             )
             .fill(palette.surface)
             .stroke(egui::Stroke::new(1.0, palette.border_strong))
-            .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+            .corner_radius(egui::CornerRadius::same(u8::MAX))
             .min_size(egui::vec2(32.0, 32.0)),
         )
     })
     .inner
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Segmented control reused by the chart's reference-pane filter.
