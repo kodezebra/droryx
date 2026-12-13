@@ -388,8 +388,8 @@ pub struct State {
     pub triage_dia: String,
     pub triage_pulse: String,
 
-    // Mode B: the focused two-pane chart. Drafts are plain strings and small
-    // vectors; typed domain rows are written only when the note is signed.
+    // Doctor screen tab: 0 Today, 1 Past, 2 Labs, 3 Meds. Drafts are plain
+    // strings and small vectors; domain rows are written only when signed.
     pub chart_tab: usize,
     pub symptom_chips: Vec<String>,
     pub diagnosis_query: String,
