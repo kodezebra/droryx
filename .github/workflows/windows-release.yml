@@ -5,7 +5,7 @@ name: Windows build
 on:
   push:
     tags:
-      - 'clinic-v*'
+      - 'droryx-v*'
   workflow_dispatch:
 
 permissions:
@@ -29,7 +29,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $tag = if ($env:TAG -match '^clinic-v') { $env:TAG } else { 'clinic-manual' }
+          $tag = if ($env:TAG -match '^droryx-v') { $env:TAG } else { 'droryx-manual' }
           $asset = "$tag-windows-x86_64.exe"
           Copy-Item target/x86_64-pc-windows-msvc/release/desktop.exe $asset
           "ASSET=$asset" >> $env:GITHUB_ENV
