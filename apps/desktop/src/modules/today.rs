@@ -221,12 +221,12 @@ impl Module for Today {
                             egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
                         ),
                         Snapshot::Allowed(backend) => (
-                            format!("Port {port} was allowed in {}.", backend.label()),
+                            format!("Ports {port}/tcp and 5353/udp were allowed in {}.", backend.label()),
                             egui::Color32::from(ui_kit::theme::current(ui.ctx()).success),
                         ),
                         Snapshot::Unknown(backend) => (
                             format!(
-                                "{} is running, so other PCs reach this one only after port {port} is allowed.",
+                                "{} is running, so other PCs reach this one only after ports {port}/tcp and 5353/udp are allowed.",
                                 backend.label()
                             ),
                             egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
