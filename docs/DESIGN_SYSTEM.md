@@ -89,7 +89,7 @@ The shipped pairing is **Plus Jakarta Sans** (static Regular/Medium/SemiBold ins
 | heading | 22px | 600 | section titles |
 | kpi / total | 30 / 34px | 700 | figures, amount due |
 
-Line-height 1.5; body text max ~70 characters; nothing below 13px. Never truncate a name, dose, drug strength or identifier. The product renders at a desktop zoom defaulting to 0.95 (`DESKTOP_ZOOM` in `theme.rs`), adjustable from the status-bar pill stepper at the extreme right end in 5% steps (80–115%, persisted in settings; Ctrl++/Ctrl+- step, Ctrl+0 or clicking the percentage resets): nominal sizes above are unchanged, perceived size drops slightly, which buys table density without breaching any floor in points. Wrapped chip/button rows size from measured label widths, so a chip that does not fit drops whole to the next line — never squeezed vertical. The right-hand panels (patient rail, quick drawer) scroll internally; long visit lines never clip.
+Line-height 1.5; body text max ~70 characters; nothing below 13px. Never truncate a name, dose, drug strength or identifier. The product renders at a desktop zoom defaulting to 0.95 (`DESKTOP_ZOOM` in `theme.rs`), adjustable from the Word-style status-bar slider at the extreme right end (drag, snapping to 5% steps on release, 80–115%, persisted in settings; Ctrl++/Ctrl+- step, Ctrl+0 or clicking the percentage resets): nominal sizes above are unchanged, perceived size drops slightly, which buys table density without breaching any floor in points. Wrapped chip/button rows size from measured label widths, so a chip that does not fit drops whole to the next line — never squeezed vertical. The right-hand panels (patient rail, quick drawer) scroll internally; long visit lines never clip.
 
 ## 6. Space, radius, density
 

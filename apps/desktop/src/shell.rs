@@ -623,13 +623,32 @@ impl ClinicShell {
                 kit_theme::current(ui.ctx()).accent.into(),
             );
         }
-        // Zoom stepper at the extreme right end. `status_end` lays out
-        // right-to-left, so register + first: it lands flush to the edge,
-        // then the percentage (click resets to the default), then −, then
-        // the version left of the group. Percent is tabular mono at a fixed
-        // width so the group never jitters between 95% and 100%.
+        // Word-style zoom slider at the extreme right end. `status_end`
+        // lays out right-to-left, so register in reverse visual order:
+        // percentage (rightmost, click resets), +, slider, −, then the
+        // version left of the group. The slider drags continuously but
+        // commits only on release (snapped to a step), so applying zoom
+        // never thrashes the font atlas mid-drag. Percent is tabular mono
+        // at a fixed width so the group never jitters between 95% and 100%.
         regions::status_end(ui, |ui| {
             ui.spacing_mut().item_spacing.x = SPACING.xs;
+            let percent = ui
+                .add_sized(
+                    [44.0, 24.0],
+                    egui::Button::new(
+                        components::numeric(format!("{:.0}%", self.state.zoom * 100.0))
+                            .size(TYPE.status),
+                    )
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(egui::CornerRadius::same(RADII.sm as u8)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Display zoom — click to reset to 95% (Ctrl+0)");
+            if percent.clicked() {
+                self.state.zoom = theme::DESKTOP_ZOOM;
+                self.state.zoom_dirty = true;
+            }
             if zoom_button(ui, "+")
                 .on_hover_text("Zoom in (Ctrl++)")
                 .clicked()
@@ -637,22 +656,21 @@ impl ClinicShell {
                 self.state.zoom = theme::step_zoom(self.state.zoom, true);
                 self.state.zoom_dirty = true;
             }
-            let percent = ui
+            let mut preview = self.state.zoom;
+            let slider = ui
                 .add_sized(
-                    [48.0, 32.0],
-                    egui::Button::new(
-                        components::numeric(format!("{:.0}%", self.state.zoom * 100.0))
-                            .size(TYPE.status),
-                    )
-                    .fill(egui::Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::NONE)
-                    .corner_radius(egui::CornerRadius::same(u8::MAX)),
+                    [110.0, 24.0],
+                    egui::Slider::new(&mut preview, 0.80..=1.15)
+                        .text("")
+                        .show_value(false),
                 )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Display zoom — click to reset to 95% (Ctrl+0)");
-            if percent.clicked() {
-                self.state.zoom = theme::DESKTOP_ZOOM;
-                self.state.zoom_dirty = true;
+                .on_hover_text("Display zoom — drag, or Ctrl++/Ctrl+-");
+            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                let snapped = theme::snap_zoom(preview);
+                if snapped != self.state.zoom {
+                    self.state.zoom = snapped;
+                    self.state.zoom_dirty = true;
+                }
             }
             if zoom_button(ui, "−")
                 .on_hover_text("Zoom out (Ctrl+-)")
@@ -671,9 +689,9 @@ impl ClinicShell {
     }
 }
 
-/// Compact 32px pill stepper key for the status bar's zoom control. The
-/// bar is 36px chrome (list density), so this is the one documented
-/// exception to the 40px desktop action height.
+/// Compact 24px square stepper key flanking the zoom slider. The bar is
+/// 36px chrome (list density), so this is the one documented exception to
+/// the 40px desktop action height.
 fn zoom_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let palette = kit_theme::current(ui.ctx());
     ui.scope(|ui| {
@@ -687,8 +705,8 @@ fn zoom_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
             )
             .fill(palette.surface)
             .stroke(egui::Stroke::new(1.0, palette.border_strong))
-            .corner_radius(egui::CornerRadius::same(u8::MAX))
-            .min_size(egui::vec2(32.0, 32.0)),
+            .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+            .min_size(egui::vec2(24.0, 24.0)),
         )
     })
     .inner

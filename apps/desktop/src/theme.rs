@@ -14,6 +14,14 @@ use ui_shell::egui;
 pub const DESKTOP_ZOOM: f32 = 0.95;
 pub const ZOOM_STEPS: &[f32] = &[0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15];
 
+/// Nearest ladder rung to a continuous value (slider drag positions).
+pub fn snap_zoom(value: f32) -> f32 {
+    *ZOOM_STEPS
+        .iter()
+        .min_by_key(|z| ((**z - value).abs() * 1000.0) as i64)
+        .unwrap_or(&DESKTOP_ZOOM)
+}
+
 /// One step up/down the zoom ladder from `current`, clamped at the ends.
 pub fn step_zoom(current: f32, up: bool) -> f32 {
     let nearest = ZOOM_STEPS
@@ -224,5 +232,10 @@ mod tests {
         // An off-ladder saved value steps from its nearest rung.
         assert_eq!(step_zoom(0.92, true), 0.95);
         assert_eq!(step_zoom(0.92, false), 0.85);
+        // Slider positions snap to the nearest rung and clamp to the ends.
+        assert_eq!(snap_zoom(0.93), 0.95);
+        assert_eq!(snap_zoom(0.92), 0.90);
+        assert_eq!(snap_zoom(2.0), 1.15);
+        assert_eq!(snap_zoom(0.1), 0.80);
     }
 }
