@@ -7,6 +7,7 @@ pub struct Settings {
     pub theme: Option<String>,
     pub clinic_name: Option<String>,
     pub currency: Option<String>,
+    pub zoom: Option<f32>,
 }
 
 impl Settings {
@@ -15,6 +16,14 @@ impl Settings {
             .as_deref()
             .map(ui_kit::theme::Theme::parse)
             .unwrap_or_default()
+    }
+
+    /// Display zoom from the status bar. Absent or out-of-range values
+    /// (hand-edited file) fall back to the desktop default.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+            .filter(|z| z.is_finite() && (0.80..=1.15).contains(z))
+            .unwrap_or(crate::theme::DESKTOP_ZOOM)
     }
 
     pub fn currency(&self) -> Currency {

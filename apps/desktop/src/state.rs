@@ -314,6 +314,8 @@ pub struct State {
     pub currency: Currency,
     pub theme: Theme,
     pub theme_dirty: bool,
+    pub zoom: f32,
+    pub zoom_dirty: bool,
     pub staff: String,
     pub modules: Vec<ModuleId>,
     pub active: usize,
@@ -417,6 +419,7 @@ impl State {
     pub fn new(store: Store, settings: Settings) -> Result<Self> {
         let currency = settings.currency();
         let theme = settings.theme();
+        let zoom = settings.zoom();
         let terminology = {
             let hot = std::path::Path::new("terminology.db");
             let cold = std::path::Path::new("terminology_cold.db");
@@ -433,6 +436,8 @@ impl State {
             currency,
             theme,
             theme_dirty: false,
+            zoom,
+            zoom_dirty: false,
             staff: "Mary".to_owned(),
             modules: ModuleId::front_modules(),
             active: 0,
