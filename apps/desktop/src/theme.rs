@@ -7,49 +7,51 @@ use std::sync::Arc;
 use ui_kit::tokens::{Palette, Rgb};
 use ui_shell::egui;
 
-/// Light is the default: a clinic desk sits under ordinary room lighting.
-/// Warm bone paper instead of sterile white, deep spruce as the one brand
-/// accent, and terracotta-ink as the warning role (pending, follow-up due).
-/// Pure terracotta `#C2593F` is only 3.99:1 on the canvas, so the ink-darkened
-/// step `#984935` carries every text/fill use. Every semantic role clears
-/// 4.5:1 against bg, surface and surface_alt.
+/// Desktop display density. The desk is mouse-first, not touch-first, so
+/// the whole UI renders at 92%: nominal token sizes are unchanged (the
+/// 13px table floor still holds in points), perceived size drops ~8%.
+pub const DESKTOP_ZOOM: f32 = 0.92;
+
+/// Light is the default — Nordic Mist: cool-neutral canvas, white cards,
+/// deep indigo ink as the one brand accent, coral-ink as the warning role
+/// (pending, overdue, follow-up due). Pure coral `#E15A46` is only 3.65:1
+/// as text, so the deepened step `#B03D2C` carries every text/fill use.
+/// Every semantic role clears 4.5:1 against bg, surface and surface_alt.
 pub const LIGHT: Palette = Palette {
-    bg: Rgb::hex(0xf7_f4_ee),
-    surface: Rgb::hex(0xff_fd_f9),
-    surface_alt: Rgb::hex(0xef_e9_dd),
-    text: Rgb::hex(0x18_1a_17),
-    text_muted: Rgb::hex(0x55_60_52),
-    accent: Rgb::hex(0x1b4332),
+    bg: Rgb::hex(0xf3_f5_f7),
+    surface: Rgb::hex(0xff_ff_ff),
+    surface_alt: Rgb::hex(0xeb_ed_f0),
+    text: Rgb::hex(0x11_18_27),
+    text_muted: Rgb::hex(0x4b_55_63),
+    accent: Rgb::hex(0x31_2e_81),
     accent_text: Rgb::hex(0xff_ff_ff),
-    // surface.mix(accent, 0.18): a visible spruce wash, not a near-white tint.
-    accent_soft: Rgb::hex(0xd6_dc_d5),
-    border: Rgb::hex(0xde_d5_c2),
-    border_strong: Rgb::hex(0x5c_66_50),
+    // surface.mix(accent, 0.16): a visible indigo wash.
+    accent_soft: Rgb::hex(0xde_de_eb),
+    border: Rgb::hex(0xd9_de_e6),
+    border_strong: Rgb::hex(0x66_70_85),
     danger: Rgb::hex(0xb9_1c_1c),
-    // Teal-shifted from the spruce accent so "Paid" never reads as the brand.
-    success: Rgb::hex(0x106b64),
-    warning: Rgb::hex(0x98_49_35),
+    success: Rgb::hex(0x06_5f_46),
+    warning: Rgb::hex(0xb0_3d_2c),
 };
 
-/// Dark is the spruce family at night: spruce-charcoal surfaces, bone text,
-/// and a pale sage accent fill. Its ink must be dark: white on `#A3C4A8` is
-/// only 1.91:1, while `#101511` clears 9.69:1.
+/// Dark is indigo-charcoal for night desks: deep blue-charcoal surfaces,
+/// cool off-white text, and a pale indigo accent fill. Its ink must be
+/// dark: white on `#A5B4FC` is only ~2:1, while `#121722` clears 8.99:1.
 pub const DARK: Palette = Palette {
-    bg: Rgb::hex(0x10_15_11),
-    surface: Rgb::hex(0x1b_22_1e),
-    surface_alt: Rgb::hex(0x24_2e_28),
-    text: Rgb::hex(0xf2_ef_e6),
-    text_muted: Rgb::hex(0xa9_b8_a4),
-    accent: Rgb::hex(0xa3_c4_a8),
-    accent_text: Rgb::hex(0x10_15_11),
+    bg: Rgb::hex(0x12_17_22),
+    surface: Rgb::hex(0x1c_23_34),
+    surface_alt: Rgb::hex(0x26_2f_45),
+    text: Rgb::hex(0xee_f0_f6),
+    text_muted: Rgb::hex(0xa8_b0_c4),
+    accent: Rgb::hex(0xa5_b4_fc),
+    accent_text: Rgb::hex(0x12_17_22),
     // surface.mix(accent, 0.18).
-    accent_soft: Rgb::hex(0x33_3f_37),
-    border: Rgb::hex(0x33_41_3a),
-    border_strong: Rgb::hex(0x8a_9a_8b),
+    accent_soft: Rgb::hex(0x35_3d_58),
+    border: Rgb::hex(0x2e_38_52),
+    border_strong: Rgb::hex(0x8b_94_ad),
     danger: Rgb::hex(0xf8_71_71),
-    // Teal-mint, shifted from the sage accent so "Paid" is not the brand.
-    success: Rgb::hex(0x5e_ea_d4),
-    warning: Rgb::hex(0xe8_a3_3d),
+    success: Rgb::hex(0x34_d3_99),
+    warning: Rgb::hex(0xfb_bf_24),
 };
 
 pub const CONTRAST: Palette = Palette {
@@ -117,6 +119,12 @@ pub fn install_fonts(ctx: &egui::Context) {
         lead(family, "plus-jakarta-semibold");
     }
     ctx.set_fonts(fonts);
+}
+
+/// Apply the desktop density zoom. Call with [`install_fonts`] wherever the
+/// shell (re)installs the product display setup.
+pub fn apply_zoom(ctx: &egui::Context) {
+    ctx.set_zoom_factor(DESKTOP_ZOOM);
 }
 
 pub fn palette_for(theme: ui_kit::theme::Theme) -> (&'static Palette, bool) {

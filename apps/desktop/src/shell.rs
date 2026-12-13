@@ -1,4 +1,4 @@
-use crate::modules::{self, Module, quiet_button, secondary_sized, unit_input};
+use crate::modules::{self, Module, primary_button, quiet_button, secondary_sized, unit_input};
 use crate::state::{ModuleId, State, Station};
 use crate::theme;
 use std::path::PathBuf;
@@ -57,14 +57,16 @@ impl ClinicShell {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         if !self.fonts_applied {
             theme::install_fonts(ui.ctx());
+            theme::apply_zoom(ui.ctx());
             self.fonts_applied = true;
         }
         if self.state.theme_dirty {
             let (palette, dark) = theme::palette_for(self.state.theme);
             kit_theme::install(ui.ctx(), palette, dark);
             // Palette install resets fonts to ui-kit's Inter stack; re-lead
-            // with the product typeface.
+            // with the product typeface and density.
             theme::install_fonts(ui.ctx());
+            theme::apply_zoom(ui.ctx());
             self.state.theme_dirty = false;
             self.state.settings.theme = Some(self.state.theme.name().to_owned());
             if let Err(e) = config::save(&self.settings_path, &self.state.settings) {
@@ -128,7 +130,7 @@ impl ClinicShell {
 
         regions::status(ui, |ui| self.status(ui));
         egui::Panel::top("clinic_topbar")
-            .exact_size(52.0)
+            .exact_size(48.0)
             .show(ui, |ui| self.top_bar(ui));
 
         // One navigation mechanism: the station rail. The top bar only holds
@@ -215,7 +217,7 @@ impl ClinicShell {
                 &mut self.state.search,
                 "Find a patient or type a command  (Ctrl+K)",
                 search_width,
-                44.0,
+                40.0,
             );
             if secondary_sized(ui, "＋ Walk-in", 112.0).clicked() {
                 self.state.show_new = true;
@@ -305,7 +307,7 @@ impl ClinicShell {
         ui.add_space(SPACING.md);
         let active = self.state.active_module();
         if active == ModuleId::Consult {
-            if components::primary_button(ui, "Finish visit").clicked() {
+            if primary_button(ui, "Finish visit").clicked() {
                 if let Err(e) = self.state.finish_visit() {
                     self.state.notice = Some(e.to_string());
                 }
@@ -329,7 +331,7 @@ impl ClinicShell {
                     } else {
                         "Enter result"
                     };
-                    if components::primary_button(ui, label).clicked() {
+                    if primary_button(ui, label).clicked() {
                         let result = if awaiting_sample {
                             self.state.start_sample(&lab)
                         } else {
@@ -354,7 +356,7 @@ impl ClinicShell {
                     if drug.collect_before && drug.needs_payment() {
                         components::caption(ui, "Pay at counter first");
                     }
-                    if components::primary_button(ui, "Give medicine").clicked() {
+                    if primary_button(ui, "Give medicine").clicked() {
                         if let Err(e) = self.state.give_medicine(&drug) {
                             self.state.notice = Some(e.to_string());
                         }
@@ -374,7 +376,7 @@ impl ClinicShell {
                 .map(|line| line.remaining_minor())
                 .sum();
             if due > 0 {
-                if components::primary_button(ui, "Take payment").clicked() {
+                if primary_button(ui, "Take payment").clicked() {
                     self.state.select_all_to_pay();
                     if self.state.tender.trim().is_empty() {
                         self.state.tender = due.to_string();
@@ -391,7 +393,7 @@ impl ClinicShell {
                 .as_ref()
                 .map(|(_, status)| status.as_str())
                 .unwrap_or("");
-            if status == "waiting" && components::primary_button(ui, "Send to doctor").clicked() {
+            if status == "waiting" && primary_button(ui, "Send to doctor").clicked() {
                 if let Some(id) = self.state.pinned_visit.clone() {
                     if let Err(e) = self.state.send_to_doctor(&id) {
                         self.state.notice = Some(e.to_string());
@@ -507,7 +509,7 @@ impl ClinicShell {
             }
         }
         ui.add_space(SPACING.sm);
-        if components::primary_action(ui, "Send to Doctor →", 44.0).clicked() {
+        if primary_button(ui, "Send to Doctor →").clicked() {
             if let Err(e) = self.state.route_selected("doctor") {
                 self.state.notice = Some(e.to_string());
             }
@@ -584,7 +586,7 @@ pub(crate) fn underline_tabs(
     tabs: &[(String, Icon)],
     selected: usize,
 ) -> Option<usize> {
-    const HEIGHT: f32 = 44.0;
+    const HEIGHT: f32 = 40.0;
     const PAD_X: f32 = 16.0;
     const ICON_SIZE: f32 = 16.0;
     const ICON_GAP: f32 = 6.0;

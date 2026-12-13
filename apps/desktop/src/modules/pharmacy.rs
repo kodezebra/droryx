@@ -1,4 +1,4 @@
-use super::{Module, hint, quiet_button, status_badge, text_field};
+use super::{Module, hint, primary_button, quiet_button, status_badge, text_field};
 use crate::state::{ModuleId, State};
 use egui_extras::{Column, TableBuilder};
 use ui_kit::components;
@@ -26,7 +26,7 @@ impl Module for Pharmacy {
         );
 
         ui.horizontal(|ui| {
-            if components::primary_button(ui, "Serve next").clicked() {
+            if primary_button(ui, "Serve next").clicked() {
                 if let Err(e) = state.serve_next() {
                     state.notice = Some(e.to_string());
                 }
@@ -65,7 +65,7 @@ impl Module for Pharmacy {
                     header.col(|ui| components::table_header(ui, ""));
                 })
                 .body(|body| {
-                    body.rows(58.0, queue.len(), |mut row| {
+                    body.rows(52.0, queue.len(), |mut row| {
                         let (visit_id, patient, line) = &queue[row.index()];
                         let pinned = state.pinned_visit.as_deref() == Some(visit_id.as_str());
                         let left = line.quantity_left();
@@ -160,7 +160,7 @@ impl Module for Pharmacy {
                                                 egui::Color32::from(palette.border_strong),
                                             ))
                                             .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-                                            .min_size(egui::vec2(140.0, 44.0)),
+                                            .min_size(egui::vec2(140.0, 40.0)),
                                     )
                                     .clicked()
                                 {

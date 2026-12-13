@@ -1,6 +1,6 @@
 use super::{
-    Module, chip_toggle, danger_button, hint, quiet_button, secondary_button, secondary_sized,
-    status_badge, text_field,
+    Module, chip_toggle, danger_button, hint, primary_button, quiet_button, secondary_button,
+    secondary_sized, status_badge, text_field,
 };
 use crate::state::{ModuleId, State};
 use egui_extras::{Column, TableBuilder};
@@ -28,7 +28,7 @@ impl Module for Counter {
         );
 
         ui.horizontal(|ui| {
-            if components::primary_button(ui, "Serve next").clicked() {
+            if primary_button(ui, "Serve next").clicked() {
                 if let Err(e) = state.serve_next() {
                     state.notice = Some(e.to_string());
                 }
@@ -56,7 +56,7 @@ impl Module for Counter {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if components::primary_button(ui, "Take payment").clicked() {
+                    if primary_button(ui, "Take payment").clicked() {
                         state.select_all_to_pay();
                         if state.tender.trim().is_empty() {
                             state.tender = state.amount_due().to_string();
@@ -99,7 +99,7 @@ impl Module for Counter {
                         header.col(|ui| components::table_header(ui, ""));
                     })
                     .body(|body| {
-                        body.rows(44.0, queue.len(), |mut row| {
+                        body.rows(40.0, queue.len(), |mut row| {
                             let (visit_id, patient, line) = &queue[row.index()];
                             row.col(|ui| {
                                 let marker = if line.visit_id
@@ -207,7 +207,7 @@ impl Module for Counter {
             let take_clicked = if state.handover_block {
                 secondary_button(ui, "Take payment").clicked()
             } else {
-                components::primary_button(ui, "Take payment").clicked()
+                primary_button(ui, "Take payment").clicked()
             };
             if take_clicked {
                 if let Err(e) = state.take_payment() {

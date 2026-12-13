@@ -1,5 +1,6 @@
 use super::{
-    Module, chip_toggle, quiet_button, secondary_button, secondary_sized, status_badge, text_field,
+    Module, chip_toggle, primary_button, quiet_button, secondary_button, secondary_sized,
+    status_badge, text_field,
 };
 use crate::shell::underline_tabs;
 use crate::state::{ICD10, ModuleId, State};
@@ -277,7 +278,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             &mut state.dx_query,
             "Sore throat, high BP, headache…",
             width,
-            44.0,
+            40.0,
         );
         if resp.changed() || refresh_hits {
             state.dx_hits = state
@@ -363,7 +364,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             ui.horizontal(|ui| {
                 status_badge(ui, code);
                 ui.label(description);
-                if components::icon_button(ui, Icon::CLOSE, 44.0)
+                if components::icon_button(ui, Icon::CLOSE, 38.0)
                     .on_hover_text("Remove diagnosis")
                     .clicked()
                 {
@@ -392,7 +393,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             &mut state.order_query,
             "Type a drug or test — e.g. Coartem, CBC",
             width,
-            44.0,
+            40.0,
         );
         let query = state.order_query.trim().to_lowercase();
         if !query.is_empty() {
@@ -620,7 +621,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                         text_field(ui, &mut order.frequency, "freq", 64.0);
                         ui.add(egui::DragValue::new(&mut order.days).range(1..=90));
                     }
-                    if components::icon_button(ui, Icon::CLOSE, 44.0)
+                    if components::icon_button(ui, Icon::CLOSE, 38.0)
                         .on_hover_text("Remove order")
                         .clicked()
                     {
@@ -667,7 +668,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                         egui::Color32::from(palette.border_strong),
                     ))
                     .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
-                    .min_size(egui::vec2(160.0, 44.0)),
+                    .min_size(egui::vec2(160.0, 40.0)),
             )
             .clicked()
         {
@@ -675,7 +676,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 state.notice = Some(e.to_string());
             }
         }
-        if components::primary_action(ui, "Sign ✓", 44.0).clicked() {
+        if primary_button(ui, "Sign ✓").clicked() {
             if let Err(e) = state.sign_consult() {
                 state.notice = Some(e.to_string());
             }

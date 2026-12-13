@@ -64,7 +64,7 @@ impl Module for Chart {
                         header.col(|ui| components::table_header(ui, ""));
                     })
                     .body(|body| {
-                        body.rows(44.0, visits.len(), |mut row| {
+                        body.rows(40.0, visits.len(), |mut row| {
                             let v = &visits[row.index()];
                             row.col(|ui| {
                                 ui.label(components::numeric(format!("#{}", v.queue_no)));
