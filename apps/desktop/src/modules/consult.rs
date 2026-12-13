@@ -1,9 +1,12 @@
-use super::{Module, chip_toggle, status_badge, text_field};
+use super::{
+    Module, chip_toggle, quiet_button, secondary_button, secondary_sized, status_badge, text_field,
+};
 use crate::shell::underline_tabs;
 use crate::state::{ICD10, ModuleId, State};
 use ui_kit::components;
 use ui_kit::icons::Icon;
 use ui_kit::theme;
+use ui_kit::tokens::{RADII, SPACING};
 use ui_shell::egui;
 
 const SYMPTOMS: [&str; 8] = [
@@ -63,13 +66,13 @@ impl Module for Consult {
                 }
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(SPACING.sm);
 
         // An abnormal result is the one thing that may change the plan, so it
         // is said in words before the note is read.
         if let Some(result) = state.abnormal_result.clone() {
             super::result_callout(ui, state, &result);
-            ui.add_space(6.0);
+            ui.add_space(SPACING.sm);
         }
 
         if ui.available_width() >= 1000.0 {
@@ -107,7 +110,7 @@ fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
     {
         state.chart_tab = next;
     }
-    ui.add_space(SPACING_SM);
+    ui.add_space(SPACING.sm);
 
     components::card(ui, |ui| match state.chart_tab {
         1 => {
@@ -204,8 +207,6 @@ fn reference_pane(ui: &mut egui::Ui, state: &mut State) {
     });
 }
 
-const SPACING_SM: f32 = 8.0;
-
 fn encounter_id(state: &State) -> String {
     state
         .active_encounter()
@@ -228,7 +229,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 }
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(SPACING.sm);
         components::field_label(ui, "Clinical notes");
         ui.scope(|ui| {
             components::focus_ring(ui);
@@ -241,7 +242,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
         });
     });
 
-    ui.add_space(SPACING_SM);
+    ui.add_space(SPACING.sm);
     components::card(ui, |ui| {
         ui.label(components::semibold("Diagnosis"));
         components::caption(ui, "Search by clinical term or pick a department.");
@@ -269,7 +270,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 }
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(SPACING.sm);
         let width = ui.available_width();
         let resp = components::search_field_sized(
             ui,
@@ -284,7 +285,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 .search_diagnoses(&state.dx_query, state.dx_dept.as_deref())
                 .unwrap_or_default();
         }
-        ui.add_space(4.0);
+        ui.add_space(SPACING.xs);
         if state.dx_hits.is_empty() {
             components::caption(ui, "No matching diagnosis.");
         }
@@ -310,7 +311,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             components::caption(ui, &format!("Also known as: {synonyms}"));
         }
         if !state.dx_bundles.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(SPACING.sm);
             components::caption(ui, "Suggested order bundles:");
             let bundles = state.dx_bundles.clone();
             for bundle in bundles {
@@ -330,10 +331,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 } else {
                     format!("{}\n{}", bundle.icd10_code, contents)
                 };
-                let button = ui.add_sized(
-                    [ui.available_width(), 44.0],
-                    egui::Button::new(&bundle.label),
-                );
+                let button = secondary_sized(ui, &bundle.label, ui.available_width());
                 let button = button.on_hover_text(tip);
                 if button.clicked() {
                     state.apply_diagnosis_bundle(&bundle);
@@ -353,7 +351,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             ui.horizontal_wrapped(|ui| {
                 for (code, description) in matches {
                     let label = format!("{code} · {description}");
-                    if ui.button(&label).clicked() {
+                    if secondary_button(ui, &label).clicked() {
                         state.add_diagnosis(code, description);
                     }
                 }
@@ -365,7 +363,10 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             ui.horizontal(|ui| {
                 status_badge(ui, code);
                 ui.label(description);
-                if ui.button("×").clicked() {
+                if components::icon_button(ui, Icon::CLOSE, 44.0)
+                    .on_hover_text("Remove diagnosis")
+                    .clicked()
+                {
                     remove_diagnosis = Some(code_owned);
                 }
             });
@@ -375,7 +376,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
         }
     });
 
-    ui.add_space(SPACING_SM);
+    ui.add_space(SPACING.sm);
     components::card(ui, |ui| {
         ui.label(components::semibold("Tests & Medicines"));
         ui.horizontal_wrapped(|ui| {
@@ -391,7 +392,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
             &mut state.order_query,
             "Type a drug or test — e.g. Coartem, CBC",
             width,
-            38.0,
+            44.0,
         );
         let query = state.order_query.trim().to_lowercase();
         if !query.is_empty() {
@@ -441,7 +442,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                     3
                 };
                 for hit in lab_hits.iter().take(lab_cap) {
-                    let resp = ui.button(format!("+ {} · {}", hit.name, hit.code));
+                    let resp = secondary_button(ui, &format!("+ {} · {}", hit.name, hit.code));
                     let clicked = resp.clicked();
                     if !hit.synonyms.is_empty() {
                         resp.on_hover_text(&hit.synonyms);
@@ -487,7 +488,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                         Some(strength) => format!("+ {} {}", hit.name, strength),
                         None => format!("+ {}", hit.name),
                     };
-                    let resp = ui.button(label);
+                    let resp = secondary_button(ui, &label);
                     let clicked = resp.clicked();
                     if !hit.synonyms.is_empty() {
                         resp.on_hover_text(&hit.synonyms);
@@ -539,7 +540,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 }
                 for service in services.iter().take(6usize.saturating_sub(shown)) {
                     // No price on the doctor's screen — ever.
-                    if ui.button(format!("+ {}", service.name)).clicked() {
+                    if secondary_button(ui, &format!("+ {}", service.name)).clicked() {
                         if let Err(e) = state.add_order(&service.id) {
                             state.notice = Some(e.to_string());
                         }
@@ -594,7 +595,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
         if state.order_drafts.is_empty() {
             components::empty_state(ui, "No orders", "Search above to add tests or medicine.");
         } else {
-            ui.add_space(4.0);
+            ui.add_space(SPACING.xs);
             let mut remove_order = None;
             let mut last_kind = "";
             for index in 0..state.order_drafts.len() {
@@ -605,7 +606,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                 };
                 if group != last_kind {
                     last_kind = group;
-                    ui.add_space(4.0);
+                    ui.add_space(SPACING.xs);
                     ui.label(components::semibold(group));
                 }
                 let order = &mut state.order_drafts[index];
@@ -619,7 +620,10 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
                         text_field(ui, &mut order.frequency, "freq", 64.0);
                         ui.add(egui::DragValue::new(&mut order.days).range(1..=90));
                     }
-                    if ui.button("×").clicked() {
+                    if components::icon_button(ui, Icon::CLOSE, 44.0)
+                        .on_hover_text("Remove order")
+                        .clicked()
+                    {
                         remove_order = Some(index);
                     }
                 });
@@ -630,7 +634,7 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
         }
     });
 
-    ui.add_space(12.0);
+    ui.add_space(SPACING.md);
     if state.draft_id.is_some() {
         let awaiting = state
             .lab_requests
@@ -646,16 +650,24 @@ fn action_pane(ui: &mut egui::Ui, state: &mut State) {
         );
     }
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Save draft").clicked() {
+        if quiet_button(ui, "Save draft").clicked() {
             state.save_draft();
         }
         let has_lab = state.order_drafts.iter().any(|order| {
             order.kind == "lab" && !state.committed_orders.contains(&order.service_id)
         });
+        let palette = theme::current(ui.ctx());
         if ui
             .add_enabled(
                 has_lab,
-                egui::Button::new("Order lab & hold").min_size(egui::vec2(160.0, 44.0)),
+                egui::Button::new("Order lab & hold")
+                    .fill(egui::Color32::from(palette.surface))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from(palette.border_strong),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(RADII.sm as u8))
+                    .min_size(egui::vec2(160.0, 44.0)),
             )
             .clicked()
         {

@@ -465,6 +465,7 @@ dependencies = [
  "anyhow",
  "app-boot",
  "config",
+ "egui_extras",
  "money",
  "rusqlite",
  "serde",

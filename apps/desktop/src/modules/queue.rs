@@ -1,8 +1,9 @@
-use super::{Module, hint, progress_dots, status_badge, text_field};
+use super::{Module, hint, progress_dots, quiet_button, secondary_sized, status_badge, text_field};
 use crate::db::fhir::Encounter;
 use crate::state::{ModuleId, State};
 use ui_kit::components;
 use ui_kit::icons::Icon;
+use ui_kit::tokens::SPACING;
 use ui_shell::egui;
 
 pub struct Queue;
@@ -33,10 +34,7 @@ impl Module for Queue {
                 search_width,
                 44.0,
             );
-            if ui
-                .add_sized([150.0, 44.0], egui::Button::new("+ New patient"))
-                .clicked()
-            {
+            if components::primary_button(ui, "+ New patient").clicked() {
                 state.toggle_new_patient();
             }
         });
@@ -45,7 +43,7 @@ impl Module for Queue {
             components::card(ui, |ui| {
                 ui.label(components::semibold("New patient"));
                 progress_dots(ui, state.wizard_step, &["Identity", "Contact", "Visit"]);
-                ui.add_space(8.0);
+                ui.add_space(SPACING.sm);
                 match state.wizard_step {
                     0 => {
                         ui.horizontal_wrapped(|ui| {
@@ -53,10 +51,7 @@ impl Module for Queue {
                             text_field(ui, &mut state.new_age, "Age", 80.0);
                             text_field(ui, &mut state.new_sex, "Sex", 80.0);
                         });
-                        if ui
-                            .add_sized([120.0, 44.0], egui::Button::new("Next →"))
-                            .clicked()
-                        {
+                        if components::primary_button(ui, "Next →").clicked() {
                             if let Err(e) = state.wizard_next() {
                                 state.notice = Some(e.to_string());
                             }
@@ -71,10 +66,10 @@ impl Module for Queue {
                             420.0,
                         );
                         ui.horizontal(|ui| {
-                            if ui.button("← Back").clicked() {
+                            if quiet_button(ui, "← Back").clicked() {
                                 state.wizard_prev();
                             }
-                            if ui.button("Next →").clicked() {
+                            if components::primary_button(ui, "Next →").clicked() {
                                 let _ = state.wizard_next();
                             }
                         });
@@ -88,17 +83,14 @@ impl Module for Queue {
                                 ("Medicine only", "medicine"),
                             ];
                             for (label, reason) in reasons {
-                                if ui
-                                    .add_sized([150.0, 44.0], egui::Button::new(label))
-                                    .clicked()
-                                {
+                                if secondary_sized(ui, label, 150.0).clicked() {
                                     if let Err(e) = state.wizard_commit(reason) {
                                         state.notice = Some(e.to_string());
                                     }
                                 }
                             }
                         });
-                        if ui.button("← Back").clicked() {
+                        if quiet_button(ui, "← Back").clicked() {
                             state.wizard_prev();
                         }
                     }
@@ -118,7 +110,7 @@ impl Module for Queue {
                 })
                 .take(12)
                 .collect();
-            ui.add_space(10.0);
+            ui.add_space(SPACING.md);
             components::section_title(ui, "Matching patients");
             if matching.is_empty() {
                 components::empty_state(ui, "No match", "Check in a new patient above.");
@@ -136,13 +128,7 @@ impl Module for Queue {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui
-                                        .add_sized(
-                                            [150.0, 44.0],
-                                            egui::Button::new("Check in & send"),
-                                        )
-                                        .clicked()
-                                    {
+                                    if secondary_sized(ui, "Check in & send", 150.0).clicked() {
                                         if let Err(e) = state.check_in_and_send(&p.id) {
                                             state.notice = Some(e.to_string());
                                         }
@@ -155,7 +141,7 @@ impl Module for Queue {
             }
         }
 
-        ui.add_space(10.0);
+        ui.add_space(SPACING.md);
         components::section_title(ui, "Clinic flow · live");
         components::caption(
             ui,
@@ -216,7 +202,7 @@ impl Module for Queue {
         } else {
             for (label, cards) in &groups {
                 column_ui(ui, state, label, cards, total);
-                ui.add_space(8.0);
+                ui.add_space(SPACING.sm);
             }
         }
     }
@@ -272,13 +258,7 @@ fn column_ui(ui: &mut egui::Ui, state: &mut State, label: &str, cards: &[BoardCa
                             status_badge(ui, &card.priority);
                         }
                     });
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 44.0],
-                            egui::Button::new("Open chart"),
-                        )
-                        .clicked()
-                    {
+                    if secondary_sized(ui, "Open chart", ui.available_width()).clicked() {
                         if let Err(e) = state.open_drawer(&card.encounter_id) {
                             state.notice = Some(e.to_string());
                         }

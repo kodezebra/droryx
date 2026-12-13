@@ -6,38 +6,48 @@
 use ui_kit::tokens::{Palette, Rgb};
 
 /// Light is the default: a clinic desk sits under ordinary room lighting.
-/// Every semantic role clears 4.5:1 against bg, surface and surface_alt.
+/// Warm bone paper instead of sterile white, deep spruce as the one brand
+/// accent, and terracotta-ink as the warning role (pending, follow-up due).
+/// Pure terracotta `#C2593F` is only 3.99:1 on the canvas, so the ink-darkened
+/// step `#984935` carries every text/fill use. Every semantic role clears
+/// 4.5:1 against bg, surface and surface_alt.
 pub const LIGHT: Palette = Palette {
-    bg: Rgb::hex(0xf4_f6_f8),
-    surface: Rgb::hex(0xff_ff_ff),
-    surface_alt: Rgb::hex(0xee_f2_f6),
-    text: Rgb::hex(0x0f_17_2a),
-    text_muted: Rgb::hex(0x47_55_69),
-    accent: Rgb::hex(0x0e_74_90),
+    bg: Rgb::hex(0xf7_f4_ee),
+    surface: Rgb::hex(0xff_fd_f9),
+    surface_alt: Rgb::hex(0xef_e9_dd),
+    text: Rgb::hex(0x18_1a_17),
+    text_muted: Rgb::hex(0x55_60_52),
+    accent: Rgb::hex(0x1b4332),
     accent_text: Rgb::hex(0xff_ff_ff),
-    accent_soft: Rgb::hex(0xec_fe_ff),
-    border: Rgb::hex(0xe2_e8_f0),
-    border_strong: Rgb::hex(0x64_74_8b),
-    danger: Rgb::hex(0xb4_23_18),
-    success: Rgb::hex(0x06_76_47),
-    warning: Rgb::hex(0xb5_47_08),
+    // surface.mix(accent, 0.18): a visible spruce wash, not a near-white tint.
+    accent_soft: Rgb::hex(0xd6_dc_d5),
+    border: Rgb::hex(0xde_d5_c2),
+    border_strong: Rgb::hex(0x5c_66_50),
+    danger: Rgb::hex(0xb9_1c_1c),
+    // Teal-shifted from the spruce accent so "Paid" never reads as the brand.
+    success: Rgb::hex(0x106b64),
+    warning: Rgb::hex(0x98_49_35),
 };
 
-/// Dark uses a light accent. Its ink must be dark: white on `#67E8F9` is 1.45:1.
+/// Dark is the spruce family at night: spruce-charcoal surfaces, bone text,
+/// and a pale sage accent fill. Its ink must be dark: white on `#A3C4A8` is
+/// only 1.91:1, while `#101511` clears 9.69:1.
 pub const DARK: Palette = Palette {
-    bg: Rgb::hex(0x0b_12_20),
-    surface: Rgb::hex(0x13_1c_2b),
-    surface_alt: Rgb::hex(0x1d_29_39),
-    text: Rgb::hex(0xf8_fa_fc),
-    text_muted: Rgb::hex(0xa9_b6_c8),
-    accent: Rgb::hex(0x67_e8_f9),
-    accent_text: Rgb::hex(0x0b_12_20),
-    accent_soft: Rgb::hex(0x16_4e_63),
-    border: Rgb::hex(0x2d_3a_4b),
-    border_strong: Rgb::hex(0x7c_8a_a0),
+    bg: Rgb::hex(0x10_15_11),
+    surface: Rgb::hex(0x1b_22_1e),
+    surface_alt: Rgb::hex(0x24_2e_28),
+    text: Rgb::hex(0xf2_ef_e6),
+    text_muted: Rgb::hex(0xa9_b8_a4),
+    accent: Rgb::hex(0xa3_c4_a8),
+    accent_text: Rgb::hex(0x10_15_11),
+    // surface.mix(accent, 0.18).
+    accent_soft: Rgb::hex(0x33_3f_37),
+    border: Rgb::hex(0x33_41_3a),
+    border_strong: Rgb::hex(0x8a_9a_8b),
     danger: Rgb::hex(0xf8_71_71),
-    success: Rgb::hex(0x34_d3_99),
-    warning: Rgb::hex(0xfb_bf_24),
+    // Teal-mint, shifted from the sage accent so "Paid" is not the brand.
+    success: Rgb::hex(0x5e_ea_d4),
+    warning: Rgb::hex(0xe8_a3_3d),
 };
 
 pub const CONTRAST: Palette = Palette {
@@ -94,6 +104,20 @@ mod tests {
         assert!(
             palette.accent_text.contrast_ratio(palette.accent) >= MIN_TEXT,
             "button ink must clear 4.5:1 on the accent fill"
+        );
+        // The selection wash must be visible on the surfaces it lands on,
+        // or a selected row reads as unselected.
+        for background in [palette.surface, palette.surface_alt] {
+            assert!(
+                palette.accent_soft.contrast_ratio(background) > 1.05,
+                "selection wash must be visible"
+            );
+        }
+        // Accent ink (selected-row text) must stay readable on the wash.
+        assert!(
+            palette.accent.contrast_ratio(palette.accent_soft) >= MIN_TEXT
+                || palette.accent_ink().contrast_ratio(palette.accent_soft) >= MIN_TEXT,
+            "selected-row text must clear 4.5:1 on the wash"
         );
     }
 

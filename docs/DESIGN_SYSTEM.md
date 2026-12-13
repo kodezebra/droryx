@@ -48,23 +48,25 @@ Chrome stays neutral so a status colour never reads as a brand colour. The brand
 
 | Role | Hex | Contrast on `surface` |
 |---|---|---|
-| `bg` / `surface` / `surface_alt` | `#F4F6F8` / `#FFFFFF` / `#EEF2F6` | — |
-| `text` / `text_muted` | `#0F172A` / `#475569` | 17.85 / 7.58 |
-| `border` / `border_strong` | `#E2E8F0` / `#64748B` | 1.23 / 4.76 |
-| `accent` / `accent_text` | `#0E7490` / `#FFFFFF` | 5.36 |
-| `accent_soft` | `#ECFEFF` | 1.04 (selection wash only) |
-| `success` | `#067647` | 5.69 |
-| `warning` | `#B54708` | 5.43 |
-| `danger` | `#B42318` | 6.57 |
-| `info` | `#075985` | 7.56 |
+| `bg` / `surface` / `surface_alt` | `#F7F4EE` / `#FFFDF9` / `#EFE9DD` | — |
+| `text` / `text_muted` | `#181A17` / `#556052` | 17.24 / 6.50 |
+| `border` / `border_strong` | `#DED5C2` / `#5C6650` | 1.44 / 5.95 |
+| `accent` / `accent_text` | `#1B4332` / `#FFFFFF` | 11.08 (ink on fill) |
+| `accent_soft` | `#D6DCD5` | 1.37 (selection wash; `surface.mix(accent, 0.18)`) |
+| `success` | `#106B64` | 6.25 |
+| `warning` | `#984935` | 6.19 |
+| `danger` | `#B91C1C` | 6.37 |
+| `info` | `#075985` | 7.44 |
+
+Warm bone paper replaces sterile white; deep spruce (`#1B4332`) is the one brand accent. Terracotta is the warning role: pure `#C2593F` is only 4.31:1 on `surface`, so the ink-darkened step `#984935` carries every text and fill use, and pure terracotta is reserved for large decorative accents. `success` is shifted teal from the spruce so *Paid* never reads as a brand action; it is badge text only, never a fill.
 
 All semantic colours clear 4.5:1 on `bg`, `surface` and `surface_alt`. `border` is a hairline; `border_strong` is for inputs and focusable controls.
 
 ### Dark
 
-`bg` `#0B1220`, `surface` `#131C2B`, `surface_alt` `#1D2939`, `text` `#F8FAFC`, `text_muted` `#A9B6C8` (8.31), `border` `#2D3A4B`, `border_strong` `#7C8AA0`, `accent` `#67E8F9`, `accent_soft` `#164E63`, `success` `#34D399`, `warning` `#FBBF24`, `danger` `#F87171`, `info` `#7DD3FC`.
+`bg` `#101511`, `surface` `#1B221E`, `surface_alt` `#242E28`, `text` `#F2EFE6`, `text_muted` `#A9B8A4` (7.79 on `surface`), `border` `#33413A`, `border_strong` `#8A9A8B`, `accent` `#A3C4A8`, `accent_soft` `#333F37`, `success` `#5EEAD4`, `warning` `#E8A33D`, `danger` `#F87171`, `info` `#7DD3FC`.
 
-**`accent_text` is `#0B1220` in dark, not white.** White on `#67E8F9` is 1.45:1; dark ink is 12.92:1. Derive the ink by contrast, never store white by hand.
+**`accent_text` is `#101511` in dark, not white.** White on `#A3C4A8` is 1.91:1; dark ink is 9.69:1. Derive the ink by contrast, never store white by hand.
 
 ### Contrast
 
@@ -72,11 +74,11 @@ All semantic colours clear 4.5:1 on `bg`, `surface` and `surface_alt`. `border` 
 
 ### Status tints
 
-Badge background / ink pairs: success `#ECFDF5`/`#067647` (5.40), warning `#FFFBEB`/`#B54708` (5.23), danger `#FEF2F2`/`#B42318` (6.01), info `#F0F9FF`/`#075985` (7.09). The word remains; the tint only reinforces.
+Badge background / ink pairs (tint = `surface` mixed 14% toward the ink, as `badge()` computes it): success `#DEE9E4`/`#106B64` (5.10), warning `#F1E4DE`/`#984935` (5.06), danger `#F5DEDA`/`#B91C1C` (5.04), info `#F0F9FF`/`#075985` (7.09). The word remains; the tint only reinforces.
 
 ## 5. Typography
 
-The skill's **Medical Clean** pairing: **Figtree** for headings, **Noto Sans** for body. Fall back to one system sans family where fonts are unavailable; enable tabular numerals for queue numbers, times and money.
+The shipped pairing is **Inter** (Regular/Medium/SemiBold, bundled in `ui-kit`) for all text, with **JetBrains Mono** for numeric columns — money, queue numbers and times always tabular via the mono family. (The skill's Figtree/Noto Sans pairing was not adopted: bundled Inter needs no font provisioning and the mono column alignment is worth more than a second sans.)
 
 | Step | Size | Weight | Use |
 |---|---|---|---|
@@ -91,7 +93,7 @@ Line-height 1.5; body text max ~70 characters; nothing below 13px. Never truncat
 
 ## 6. Space, radius, density
 
-Reuse the existing tokens: spacing `2 / 4 / 8 / 12 / 16 / 24`, radii `8 / 12 / 16 / pill`. The 8px step is the layout grid; 4px appears only inside controls. Card padding 12px, gap between cards 16px, section breaks 24px.
+Reuse the existing tokens: spacing `2 / 4 / 8 / 12 / 16 / 24`, radii `8 / 12 / 16 / pill`. The 8px step is the layout grid; 4px appears only inside controls. Card padding 16px, gap between cards 16px, section breaks 24px. The workspace inset (24h/16v) is owned by `ui-shell` exactly once — a product must not add a second inset around the module. Pinned panels (rail, drawer, top bar) inset 16px horizontally. No magic spacing literals: every `add_space` uses a `SPACING` step.
 
 | Density | Height | Where |
 |---|---|---|

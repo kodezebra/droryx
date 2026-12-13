@@ -1,7 +1,12 @@
-use super::{Module, hint, status_badge, text_field};
+use super::{
+    Module, chip_toggle, danger_button, hint, quiet_button, secondary_button, secondary_sized,
+    status_badge, text_field,
+};
 use crate::state::{ModuleId, State};
+use egui_extras::{Column, TableBuilder};
 use ui_kit::components;
 use ui_kit::icons::Icon;
+use ui_kit::tokens::{SPACING, TYPE};
 use ui_shell::egui;
 
 pub struct Counter;
@@ -23,10 +28,7 @@ impl Module for Counter {
         );
 
         ui.horizontal(|ui| {
-            if ui
-                .add_sized([150.0, 44.0], egui::Button::new("Serve next"))
-                .clicked()
-            {
+            if components::primary_button(ui, "Serve next").clicked() {
                 if let Err(e) = state.serve_next() {
                     state.notice = Some(e.to_string());
                 }
@@ -54,10 +56,7 @@ impl Module for Counter {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_sized([150.0, 44.0], egui::Button::new("Take payment"))
-                        .clicked()
-                    {
+                    if components::primary_button(ui, "Take payment").clicked() {
                         state.select_all_to_pay();
                         if state.tender.trim().is_empty() {
                             state.tender = state.amount_due().to_string();
@@ -67,17 +66,14 @@ impl Module for Counter {
                             state.notice = Some(e.to_string());
                         }
                     }
-                    if ui
-                        .add_sized([210.0, 44.0], egui::Button::new("Treat now, pay later"))
-                        .clicked()
-                    {
+                    if secondary_sized(ui, "Treat now, pay later", 210.0).clicked() {
                         if let Err(e) = state.pay_later() {
                             state.notice = Some(e.to_string());
                         }
                     }
                 });
             });
-            ui.add_space(8.0);
+            ui.add_space(SPACING.sm);
         }
 
         components::section_title(ui, "Waiting to pay");
@@ -86,28 +82,64 @@ impl Module for Counter {
             components::empty_state(ui, "Nothing to pay", "Unpaid items will appear here.");
         } else {
             components::card(ui, |ui| {
-                for (visit_id, patient, line) in queue {
-                    ui.horizontal(|ui| {
-                        if line.visit_id == state.pinned_visit.as_deref().unwrap_or("") {
-                            ui.label("▸");
-                        }
-                        ui.label(components::numeric(&patient));
-                        ui.label(components::semibold(&line.name));
-                        status_badge(ui, line.status());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(components::numeric(state.money(line.remaining_minor())));
-                            if ui.button("Open").clicked() {
-                                if let Err(e) = state.pin(&visit_id) {
-                                    state.notice = Some(e.to_string());
+                TableBuilder::new(ui)
+                    .id_salt("counter_queue")
+                    .striped(true)
+                    .resizable(false)
+                    .column(Column::initial(180.0).at_least(120.0))
+                    .column(Column::remainder())
+                    .column(Column::initial(150.0).at_least(110.0))
+                    .column(Column::initial(120.0).at_least(96.0))
+                    .column(Column::initial(96.0).at_least(88.0))
+                    .header(32.0, |mut header| {
+                        header.col(|ui| components::table_header(ui, "Patient"));
+                        header.col(|ui| components::table_header(ui, "Item"));
+                        header.col(|ui| components::table_header(ui, "Status"));
+                        header.col(|ui| components::table_header(ui, "Amount due"));
+                        header.col(|ui| components::table_header(ui, ""));
+                    })
+                    .body(|body| {
+                        body.rows(44.0, queue.len(), |mut row| {
+                            let (visit_id, patient, line) = &queue[row.index()];
+                            row.col(|ui| {
+                                let marker = if line.visit_id
+                                    == state.pinned_visit.as_deref().unwrap_or("")
+                                {
+                                    "▸ "
+                                } else {
+                                    ""
+                                };
+                                ui.label(components::numeric(format!("{marker}{patient}")));
+                            });
+                            row.col(|ui| {
+                                ui.label(components::semibold(&line.name));
+                            });
+                            row.col(|ui| {
+                                status_badge(ui, line.status());
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(components::numeric(
+                                            state.money(line.remaining_minor()),
+                                        ));
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                if secondary_button(ui, "Open").clicked() {
+                                    if let Err(e) = state.pin(visit_id) {
+                                        state.notice = Some(e.to_string());
+                                    }
                                 }
-                            }
+                            });
                         });
                     });
-                }
             });
         }
 
-        ui.add_space(10.0);
+        ui.add_space(SPACING.md);
         components::section_title(ui, "Take payment");
         if state.pinned_visit.is_none() {
             components::empty_state(ui, "No patient open", "Tap Open on a row above.");
@@ -118,10 +150,9 @@ impl Module for Counter {
             for line in &lines {
                 ui.horizontal(|ui| {
                     let mut checked = state.selected.contains(&line.id);
-                    if ui.checkbox(&mut checked, "").changed() {
+                    if ui.checkbox(&mut checked, line.name.as_str()).changed() {
                         state.toggle(&line.id);
                     }
-                    ui.label(&line.name);
                     status_badge(ui, line.status());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(components::numeric(state.money(line.remaining_minor())));
@@ -129,10 +160,10 @@ impl Module for Counter {
                 });
             }
             ui.horizontal(|ui| {
-                if ui.button("Select all to pay").clicked() {
+                if quiet_button(ui, "Select all to pay").clicked() {
                     state.select_all_to_pay();
                 }
-                if ui.button("Undo last payment").clicked() {
+                if secondary_button(ui, "Undo last payment").clicked() {
                     if let Err(e) = state.undo_payment() {
                         state.notice = Some(e.to_string());
                     }
@@ -143,7 +174,7 @@ impl Module for Counter {
         let due = state.amount_due();
         ui.horizontal(|ui| {
             ui.label(components::semibold("Amount due"));
-            ui.label(components::numeric(state.money(due)).size(28.0));
+            ui.label(components::numeric(state.money(due)).size(TYPE.total));
         });
         ui.horizontal_wrapped(|ui| {
             for (label, method) in [
@@ -152,42 +183,43 @@ impl Module for Counter {
                 ("On account", "on_account"),
             ] {
                 let selected = state.method == method;
-                if ui.selectable_label(selected, label).clicked() {
+                if chip_toggle(ui, label, selected) {
                     state.method = method.to_owned();
                 }
             }
         });
         ui.horizontal_wrapped(|ui| {
             for minor in [1_000, 2_000, 5_000, 10_000] {
-                if ui.button(state.money(minor)).clicked() {
+                if secondary_button(ui, &state.money(minor)).clicked() {
                     state.tender = minor.to_string();
                 }
             }
-            if due > 0 && ui.button(format!("Exact {}", state.money(due))).clicked() {
+            if due > 0 && secondary_button(ui, &format!("Exact {}", state.money(due))).clicked() {
                 state.tender = due.to_string();
             }
         });
         text_field(ui, &mut state.tender, "Amount received", 200.0);
 
-        ui.add_space(8.0);
+        ui.add_space(SPACING.sm);
         ui.horizontal_wrapped(|ui| {
-            if components::primary_button(ui, "Take payment").clicked() {
+            // One filled primary per view: while the handover card above is
+            // showing its own Take payment, this one steps down to secondary.
+            let take_clicked = if state.handover_block {
+                secondary_button(ui, "Take payment").clicked()
+            } else {
+                components::primary_button(ui, "Take payment").clicked()
+            };
+            if take_clicked {
                 if let Err(e) = state.take_payment() {
                     state.notice = Some(e.to_string());
                 }
             }
-            if ui
-                .add_sized([110.0, 44.0], egui::Button::new("Waive"))
-                .clicked()
-            {
+            if danger_button(ui, "Waive").clicked() {
                 if let Err(e) = state.waive_selected() {
                     state.notice = Some(e.to_string());
                 }
             }
-            if ui
-                .add_sized([90.0, 44.0], egui::Button::new("Done"))
-                .clicked()
-            {
+            if secondary_button(ui, "Done").clicked() {
                 if let Err(e) = state.done() {
                     state.notice = Some(e.to_string());
                 }
