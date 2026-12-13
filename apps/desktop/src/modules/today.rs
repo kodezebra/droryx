@@ -180,6 +180,64 @@ impl Module for Today {
                         });
                     }
                 }
+                if enabled {
+                    ui.add_space(SPACING.sm);
+                    let status = state.firewall.status();
+                    let port = state.settings.sync.port();
+                    let exe = std::env::current_exe()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    use crate::firewall::Snapshot;
+                    let (text, color) = match &status.snapshot {
+                        Snapshot::Unprobed => (
+                            "Checking whether this computer's firewall lets other PCs in…"
+                                .to_owned(),
+                            egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
+                        ),
+                        Snapshot::Clear => (
+                            "No host firewall is blocking other PCs.".to_owned(),
+                            egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
+                        ),
+                        Snapshot::Allowed(backend) => (
+                            format!("Port {port} was allowed in {}.", backend.label()),
+                            egui::Color32::from(ui_kit::theme::current(ui.ctx()).success),
+                        ),
+                        Snapshot::Unknown(backend) => (
+                            format!(
+                                "{} is running, so other PCs reach this one only after port {port} is allowed.",
+                                backend.label()
+                            ),
+                            egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
+                        ),
+                    };
+                    ui.label(egui::RichText::new(text).size(ui_kit::tokens::TYPE.small).color(color));
+
+                    if status.snapshot.wants_allow() {
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(!status.busy, |ui| {
+                                if secondary_sized(ui, "Allow port", 110.0).clicked() {
+                                    state.firewall_allow_requested = true;
+                                }
+                            });
+                            if status.busy {
+                                components::caption(ui, "Waiting for permission…");
+                            } else {
+                                components::caption(ui, "Asks for the administrator password once.");
+                            }
+                        });
+                    }
+                    if let Some(error) = status.error {
+                        ui.label(egui::RichText::new(error).color(egui::Color32::from(ui_kit::theme::current(ui.ctx()).danger)));
+                    }
+                    if let Some(command) = status.snapshot.command(port, &exe) {
+                        ui.horizontal_wrapped(|ui| {
+                            components::caption(ui, &format!("Run this instead: {command}"));
+                            if quiet_button(ui, "Copy").clicked() {
+                                ui.ctx().copy_text(command.clone());
+                            }
+                        });
+                    }
+                }
                 if enabled && quiet_button(ui, "Turn off sync").clicked() {
                     state.sync_set_enabled(false);
                 }

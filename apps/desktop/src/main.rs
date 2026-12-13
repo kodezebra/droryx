@@ -3,6 +3,7 @@
 #![allow(clippy::collapsible_if)]
 
 mod db;
+mod firewall;
 mod lan;
 mod modules;
 mod print;
