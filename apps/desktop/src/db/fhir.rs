@@ -123,7 +123,10 @@ pub fn ensure_encounter(conn: &Connection, visit_id: &str) -> Result<Encounter> 
         params![visit_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
-    let id = new_id();
+    // Derived from the visit, so two PCs that both project the same visit
+    // arrive at the same portable id and sync can merge one row, not collide
+    // on the UNIQUE(visit_id) constraint.
+    let id = format!("enc-{visit_id}");
     conn.execute(
         "INSERT INTO encounters
             (id, visit_id, patient_id, encounter_type, status, arrived_at, updated_at)

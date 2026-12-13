@@ -3,11 +3,13 @@
 #![allow(clippy::collapsible_if)]
 
 mod db;
+mod lan;
 mod modules;
 mod print;
 mod settings;
 mod shell;
 mod state;
+mod sync;
 mod theme;
 
 use std::process::ExitCode;
@@ -15,7 +17,8 @@ use ui_shell::regions;
 
 fn main() -> ExitCode {
     app_boot::run("clinic", |ctx| {
-        let mut store = storage::Store::open(ctx.data_path("clinic.db"))?;
+        let db_path = ctx.data_path("clinic.db");
+        let mut store = storage::Store::open(&db_path)?;
         store.claim_application_id(db::APPLICATION_ID)?;
         store.migrate(db::MIGRATIONS)?;
         db::fhir::backfill(store.conn())?;
@@ -23,7 +26,7 @@ fn main() -> ExitCode {
         let settings_path = ctx.config_path("settings.json");
         let settings: settings::Settings = config::load_or_default(&settings_path)?;
         let theme = settings.theme();
-        let state = state::State::new(store, settings)?;
+        let state = state::State::new(store, settings, db_path)?;
         let app = shell::ClinicShell::new(state, settings_path);
 
         regions::run_app(

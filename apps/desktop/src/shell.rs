@@ -109,6 +109,7 @@ impl ClinicShell {
                 self.state.notice = Some(format!("Could not save settings: {e}"));
             }
         }
+        self.state.sync_tick();
         self.keys(ui);
         self.frame(ui);
         let commands = self.commands();
@@ -632,6 +633,21 @@ impl ClinicShell {
             });
     }
 
+    fn sync_word(&self) -> String {
+        let status = &self.state.sync_status;
+        if !self.state.settings.sync.enabled {
+            "Sync off".to_owned()
+        } else if status.syncing {
+            "Syncing".to_owned()
+        } else if status.error.is_some() {
+            "Peer off · working locally".to_owned()
+        } else if let Some(at) = status.last_synced {
+            format!("Synced · {}s ago", at.elapsed().as_secs())
+        } else {
+            "Waiting for peers".to_owned()
+        }
+    }
+
     fn status(&mut self, ui: &mut egui::Ui) {
         // The role switcher stays, but it is named rather than three orphan
         // labels. The patient lives in the banner, not in the chrome.
@@ -683,6 +699,14 @@ impl ClinicShell {
         // painted widget (see `zoom_control`) registered first in the
         // right-to-left tail so it lands flush to the edge, version after it.
         regions::status_end(ui, |ui| {
+            // Sync is a word first: the colour of this label never carries
+            // the state on its own.
+            ui.label(
+                egui::RichText::new(self.sync_word())
+                    .size(TYPE.status)
+                    .weak(),
+            );
+            ui.add_space(SPACING.md);
             // Leading space in this right-to-left tail is the right-edge
             // inset, mirroring the left cluster's 16px: the zoom percent
             // never sits flush against the window edge.

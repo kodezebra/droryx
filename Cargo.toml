@@ -19,11 +19,13 @@ ui-shell = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c
 storage = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 config = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 app-boot = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
+lan-http = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 money = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 printing = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 uuid = { version = "1.29.0", features = ["v7"] }
 
