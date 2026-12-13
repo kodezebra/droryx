@@ -78,7 +78,7 @@ Badge background / ink pairs (tint = `surface` mixed 14% toward the ink, as `bad
 
 ## 5. Typography
 
-The shipped pairing is **Inter** (Regular/Medium/SemiBold, bundled in `ui-kit`) for all text, with **JetBrains Mono** for numeric columns — money, queue numbers and times always tabular via the mono family. (The skill's Figtree/Noto Sans pairing was not adopted: bundled Inter needs no font provisioning and the mono column alignment is worth more than a second sans.)
+The shipped pairing is **Plus Jakarta Sans** (static Regular/Medium/SemiBold instances bundled in `apps/desktop/fonts/`, OFL) for all text, with **JetBrains Mono** for numeric columns — money, queue numbers, lab values, doses and ICD-10 codes always tabular and slash-zeroed via the mono family. Jakarta leads the proportional/medium/semibold families product-side (`theme::install_fonts`, re-applied after every palette install); ui-kit's Inter remains the fallback behind it for glyphs Jakarta lacks. Clinical floor: no weight below 400; nothing below 13px; egui's shaper applies no ligatures, so `>=` in a note can never merge into one glyph.
 
 | Step | Size | Weight | Use |
 |---|---|---|---|

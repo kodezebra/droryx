@@ -14,6 +14,7 @@ pub struct ClinicShell {
     modules: Vec<Box<dyn Module>>,
     palette: Palette,
     settings_path: PathBuf,
+    fonts_applied: bool,
 }
 
 impl ClinicShell {
@@ -23,6 +24,7 @@ impl ClinicShell {
             modules: modules::all(),
             palette: Palette::default(),
             settings_path,
+            fonts_applied: false,
         }
     }
 
@@ -53,9 +55,16 @@ impl ClinicShell {
     }
 
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        if !self.fonts_applied {
+            theme::install_fonts(ui.ctx());
+            self.fonts_applied = true;
+        }
         if self.state.theme_dirty {
             let (palette, dark) = theme::palette_for(self.state.theme);
             kit_theme::install(ui.ctx(), palette, dark);
+            // Palette install resets fonts to ui-kit's Inter stack; re-lead
+            // with the product typeface.
+            theme::install_fonts(ui.ctx());
             self.state.theme_dirty = false;
             self.state.settings.theme = Some(self.state.theme.name().to_owned());
             if let Err(e) = config::save(&self.settings_path, &self.state.settings) {

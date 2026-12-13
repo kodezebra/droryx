@@ -3,7 +3,9 @@
 //!
 //! Values and the reasoning behind them live in `docs/DESIGN_SYSTEM.md`.
 
+use std::sync::Arc;
 use ui_kit::tokens::{Palette, Rgb};
+use ui_shell::egui;
 
 /// Light is the default: a clinic desk sits under ordinary room lighting.
 /// Warm bone paper instead of sterile white, deep spruce as the one brand
@@ -65,6 +67,57 @@ pub const CONTRAST: Palette = Palette {
     success: Rgb::hex(0x66_e0_a3),
     warning: Rgb::hex(0xff_b0_00),
 };
+
+/// Product typeface: Plus Jakarta Sans leads the proportional, medium and
+/// semibold families. `ui-kit` installs Inter + JetBrains Mono on every
+/// palette install, so the shell re-applies this after each install (and
+/// once at startup); Inter stays next in every fallback chain, and the
+/// mono/numeric families are untouched — JetBrains Mono keeps every number
+/// tabular and slash-zeroed. Static 400/500/600 instances only: ab_glyph
+/// does not apply variable-font axes, so a variable TTF would flatten the
+/// medium/semibold steps. No light weights ship, per the clinical floor.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = ctx.fonts(|f| f.definitions().clone());
+    fonts.font_data.insert(
+        "plus-jakarta".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/PlusJakartaSans-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "plus-jakarta-medium".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/PlusJakartaSans-Medium.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "plus-jakarta-semibold".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../fonts/PlusJakartaSans-SemiBold.ttf"
+        ))),
+    );
+    let lead = |family: &mut Vec<String>, name: &str| {
+        if family.first().map(String::as_str) != Some(name) {
+            family.insert(0, name.to_owned());
+        }
+    };
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        lead(family, "plus-jakarta");
+    }
+    if let Some(family) = fonts
+        .families
+        .get_mut(&egui::FontFamily::Name("medium".into()))
+    {
+        lead(family, "plus-jakarta-medium");
+    }
+    if let Some(family) = fonts
+        .families
+        .get_mut(&egui::FontFamily::Name("semibold".into()))
+    {
+        lead(family, "plus-jakarta-semibold");
+    }
+    ctx.set_fonts(fonts);
+}
 
 pub fn palette_for(theme: ui_kit::theme::Theme) -> (&'static Palette, bool) {
     match theme {
