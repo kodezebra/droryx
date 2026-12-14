@@ -56,20 +56,9 @@ impl Snapshot {
             Self::Unknown(Backend::Ufw) => Some(format!(
                 "sudo ufw allow {port}/tcp && sudo ufw allow 5353/udp"
             )),
-            Self::Unknown(Backend::Defender) | Self::PublicNetwork(Backend::Defender) => {
-                // netsh, not the PowerShell cmdlets: the person copying this
-                // is usually looking at Command Prompt, where
-                // New-NetFirewallRule is "not recognized". netsh exists in
-                // every Windows shell (delete lines report "no rules match"
-                // on first run — harmless).
-                Some(format!(
-                    "netsh advfirewall firewall delete rule name=\"DrOryx\"\n\
-                     netsh advfirewall firewall delete rule name=\"DrOryx Sync\"\n\
-                     netsh advfirewall firewall delete rule name=\"DrOryx Discovery\"\n\
-                     netsh advfirewall firewall add rule name=\"DrOryx Sync\" dir=in action=allow protocol=TCP localport={port} profile=private,domain remoteip=localsubnet enable=yes\n\
-                     netsh advfirewall firewall add rule name=\"DrOryx Discovery\" dir=in action=allow protocol=UDP localport=5353 profile=private,domain remoteip=localsubnet enable=yes"
-                ))
-            }
+            // Windows fixes itself through the elevation helper; there is
+            // no command for a clinic to copy.
+            Self::Unknown(Backend::Defender) | Self::PublicNetwork(Backend::Defender) => None,
             _ => None,
         }
     }
@@ -144,7 +133,7 @@ impl Service {
         self.workers += 1;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result = platform::allow(port);
+            let result = platform::request_elevation(port);
             let _ = tx.send(Report::Allowed { port, result });
         });
     }
@@ -179,6 +168,35 @@ impl Service {
             error: self.error.clone(),
         }
     }
+}
+
+/// The hidden switch used by the elevated helper process: `--firewall-fix <port>`.
+/// Parsed as plain data so it is testable everywhere, not just on Windows.
+pub fn fix_arg(mut args: impl Iterator<Item = String>) -> Option<u16> {
+    while let Some(arg) = args.next() {
+        if arg == "--firewall-fix" {
+            return args.next()?.parse().ok();
+        }
+    }
+    None
+}
+
+/// Entry point for the elevated instance. The normal app exits here before
+/// opening a database or a window; this one only writes the rules and leaves.
+#[cfg(target_os = "windows")]
+pub fn fix_from_elevated(port: u16) -> std::process::ExitCode {
+    match platform::apply(port) {
+        Ok(_) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("DrOryx could not allow sync through Windows Firewall: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn fix_from_elevated(_port: u16) -> std::process::ExitCode {
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(target_os = "linux")]
@@ -221,6 +239,10 @@ mod platform {
             return Ok(Some(Backend::Ufw));
         }
         Ok(None)
+    }
+
+    pub(super) fn request_elevation(port: u16) -> Result<Option<Backend>, String> {
+        allow(port)
     }
 
     fn elevate(program: &str, args: &[String]) -> Result<(), String> {
@@ -299,27 +321,81 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
+    use std::ffi::OsString;
+    use std::path::Path;
     use std::process::Command;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use windows_firewall::{
+        Action, Address, AddressKeyword, Direction, FirewallRule, Port, Profile, Protocol,
+        add_rule_or_update, get_rule, remove_rule,
+    };
 
     use super::{Backend, Snapshot};
 
-    pub(super) fn probe(_port: u16) -> Snapshot {
-        if rule_enabled("DrOryx Sync") && rule_enabled("DrOryx Discovery") {
+    const SYNC_RULE: &str = "DrOryx LAN Sync";
+    const DISCOVERY_RULE: &str = "DrOryx Discovery";
+    const DISCOVERY_PORT: u16 = 5353;
+
+    /// A rule is ours only when it names the running exe, allows traffic, and
+    /// covers the right port. Profile is deliberately not checked: the rules
+    /// are installed for all profiles, so Public Wi-Fi needs no extra step.
+    fn rule_matches(
+        name: &str,
+        port: u16,
+        protocol: Protocol,
+        exe: &Path,
+        local_subnet: bool,
+    ) -> bool {
+        let Ok(rule) = get_rule(name) else {
+            return false;
+        };
+        if !*rule.enabled()
+            || *rule.action() != Action::Allow
+            || rule.protocol().as_ref() != Some(&protocol)
+        {
+            return false;
+        }
+        if !rule
+            .application_name()
+            .as_deref()
+            .is_some_and(|path| path.eq_ignore_ascii_case(&exe.to_string_lossy()))
+        {
+            return false;
+        }
+        if !rule
+            .local_ports()
+            .as_ref()
+            .is_some_and(|ports| ports.contains(&Port::from(port)))
+        {
+            return false;
+        }
+        if local_subnet {
+            let wanted = Address::Keyword(AddressKeyword::LocalSubnet);
+            return rule
+                .remote_addresses()
+                .as_ref()
+                .is_some_and(|addresses| addresses.contains(&wanted));
+        }
+        true
+    }
+
+    pub(super) fn probe(port: u16) -> Snapshot {
+        let exe = std::env::current_exe().ok();
+        let sync = exe
+            .as_deref()
+            .is_some_and(|exe| rule_matches(SYNC_RULE, port, Protocol::Tcp, exe, true));
+        let discovery = exe.as_deref().is_some_and(|exe| {
+            rule_matches(DISCOVERY_RULE, DISCOVERY_PORT, Protocol::Udp, exe, false)
+        });
+        if sync && discovery {
             Snapshot::Allowed(Backend::Defender)
         } else if network_is_public() {
             Snapshot::PublicNetwork(Backend::Defender)
         } else {
             Snapshot::Unknown(Backend::Defender)
         }
-    }
-
-    /// Ask about a rule's Enabled state through PowerShell's own objects, so
-    /// the answer does not depend on the Windows display language the way
-    /// scraping `netsh` text ("Enabled: Yes") did.
-    fn rule_enabled(name: &str) -> bool {
-        powershell_bool(&format!(
-            "(Get-NetFirewallRule -DisplayName '{name}' -ErrorAction SilentlyContinue | Select-Object -First 1).Enabled"
-        ))
     }
 
     fn network_is_public() -> bool {
@@ -336,65 +412,71 @@ mod platform {
         String::from_utf8_lossy(&output.stdout).trim() == "Public"
     }
 
-    fn powershell_bool(script: &str) -> bool {
-        let Ok(output) = Command::new("powershell")
-            .args(["-NoProfile", "-Command", script])
-            .output()
-        else {
-            return false;
-        };
-        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "True"
+    /// Write the two rules for the running exe. Called by the elevated
+    /// `--firewall-fix` process, never by the UI thread.
+    pub(super) fn apply(port: u16) -> Result<Option<Backend>, String> {
+        let exe = std::env::current_exe()
+            .map_err(|error| format!("Could not find this program: {error}"))?
+            .to_string_lossy()
+            .into_owned();
+        let sync = FirewallRule::builder()
+            .name(SYNC_RULE)
+            .description("DrOryx LAN sync (local network)")
+            .direction(Direction::In)
+            .enabled(true)
+            .action(Action::Allow)
+            .application_name(exe.clone())
+            .protocol(Protocol::Tcp)
+            .local_ports([port])
+            .remote_addresses([Address::Keyword(AddressKeyword::LocalSubnet)])
+            .profiles(Profile::All)
+            .build();
+        let discovery = FirewallRule::builder()
+            .name(DISCOVERY_RULE)
+            .description("DrOryx nearby-PC discovery (local network)")
+            .direction(Direction::In)
+            .enabled(true)
+            .action(Action::Allow)
+            .application_name(exe)
+            .protocol(Protocol::Udp)
+            .local_ports([DISCOVERY_PORT])
+            .profiles(Profile::All)
+            .build();
+        add_rule_or_update(&sync).map_err(|error| format!("Could not allow sync: {error}"))?;
+        add_rule_or_update(&discovery)
+            .map_err(|error| format!("Could not allow discovery: {error}"))?;
+        // Rule name used by older builds; leave nothing stale behind.
+        let _ = remove_rule("DrOryx");
+        Ok(Some(Backend::Defender))
     }
 
-    pub(super) fn allow(port: u16) -> Result<Option<Backend>, String> {
-        // One elevated script, one UAC prompt, both rules: delete-then-create
-        // keeps reruns idempotent, port rules survive exe updates/moves, and
-        // LocalSubnet keeps the opening scoped to this clinic's own LAN.
-        let script = format!(
-            "$ErrorActionPreference='Stop'\n\
-             Remove-NetFirewallRule -DisplayName 'DrOryx Sync','DrOryx','DrOryx Discovery' -ErrorAction SilentlyContinue\n\
-             New-NetFirewallRule -DisplayName 'DrOryx Sync' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -Profile Private,Domain -RemoteAddress LocalSubnet\n\
-             New-NetFirewallRule -DisplayName 'DrOryx Discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile Private,Domain -RemoteAddress LocalSubnet\n"
-        );
-        let path = std::env::temp_dir().join(format!("droryx-firewall-{}.ps1", std::process::id()));
-        let run = (|| -> Result<(), String> {
-            std::fs::write(&path, &script)
-                .map_err(|error| format!("Could not prepare the permission request: {error}"))?;
-            let argument = format!(
-                "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-                path.to_string_lossy().replace('"', "")
-            );
-            let output = Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    &format!(
-                        "Start-Process powershell -Verb RunAs -Wait -ArgumentList '{argument}'"
-                    ),
-                ])
-                .output()
-                .map_err(|error| format!("Could not ask for permission: {error}"))?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                Err(if message.is_empty() {
-                    "Permission was dismissed or the firewall update failed.".to_owned()
-                } else {
-                    message
-                })
+    /// Ask Windows to run our own exe as administrator with the fix switch,
+    /// then wait for the rules to appear. No shell script, no command copying.
+    pub(super) fn request_elevation(port: u16) -> Result<Option<Backend>, String> {
+        if win_desktop_utils::is_elevated().unwrap_or(false) {
+            return apply(port);
+        }
+        let exe = std::env::current_exe()
+            .map_err(|error| format!("Could not find this program: {error}"))?;
+        let args = [
+            OsString::from("--firewall-fix"),
+            OsString::from(port.to_string()),
+        ];
+        win_desktop_utils::run_as_admin(&exe, &args)
+            .map_err(|error| format!("Windows could not ask for permission: {error}"))?;
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            if matches!(probe(port), Snapshot::Allowed(_)) {
+                return Ok(Some(Backend::Defender));
             }
-        })();
-        let _ = std::fs::remove_file(&path);
-        // The elevated window closes either way, so success is only real
-        // once a fresh probe sees the rules in place.
-        run.and_then(|()| match probe(port) {
-            Snapshot::Allowed(_) => Ok(Some(Backend::Defender)),
-            _ => Err(
-                "The firewall rules did not take effect. Try again, or run the command below."
-                    .to_owned(),
-            ),
-        })
+            if Instant::now() >= deadline {
+                return Err(
+                    "Windows did not confirm the firewall change. Check that the permission was granted."
+                        .to_owned(),
+                );
+            }
+            thread::sleep(Duration::from_millis(400));
+        }
     }
 }
 
@@ -407,11 +489,27 @@ mod platform {
     pub(super) fn allow(_port: u16) -> Result<Option<Backend>, String> {
         Ok(None)
     }
+
+    pub(super) fn request_elevation(_port: u16) -> Result<Option<Backend>, String> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_elevation_switch_parses_its_port() {
+        assert_eq!(
+            super::fix_arg(["--firewall-fix", "47832"].into_iter().map(str::to_owned)),
+            Some(47_832)
+        );
+        assert_eq!(
+            super::fix_arg(["other".to_owned(), "--firewall-fix".to_owned()].into_iter()),
+            None
+        );
+    }
 
     #[test]
     fn a_running_firewall_offers_the_button_and_a_fallback() {
@@ -420,16 +518,12 @@ mod tests {
         let command = snapshot.command(47832, "exe").expect("fallback");
         assert!(command.contains("47832/tcp"));
         assert!(!Snapshot::Allowed(Backend::Ufw).wants_allow());
-        let defender = Snapshot::Unknown(Backend::Defender)
-            .command(47832, "exe")
-            .expect("fallback");
-        // The fallback must run in Command Prompt too, not only PowerShell.
+        // Windows has no command to copy: the fix is one elevation.
         assert!(
-            defender.contains("netsh advfirewall firewall add rule"),
-            "{defender}"
+            Snapshot::Unknown(Backend::Defender)
+                .command(47832, "exe")
+                .is_none()
         );
-        assert!(defender.contains("remoteip=localsubnet"), "{defender}");
-        assert!(defender.contains("localport=47832"), "{defender}");
         assert!(Snapshot::PublicNetwork(Backend::Defender).wants_allow());
     }
 }

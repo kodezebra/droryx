@@ -19,6 +19,9 @@ use std::process::ExitCode;
 use ui_shell::regions;
 
 fn main() -> ExitCode {
+    if let Some(port) = firewall::fix_arg(std::env::args().skip(1)) {
+        return firewall::fix_from_elevated(port);
+    }
     app_boot::run("clinic", |ctx| {
         let db_path = ctx.data_path("clinic.db");
         let mut store = storage::Store::open(&db_path)?;

@@ -445,11 +445,11 @@ fn firewall_block(ui: &mut egui::Ui, state: &mut State) {
         .unwrap_or_default();
     let (text, color) = match &status.snapshot {
         Snapshot::Unprobed => (
-            "Checking whether this computer's firewall lets other PCs in…".to_owned(),
+            "Checking whether this PC is ready to sync on this network…".to_owned(),
             egui::Color32::from(palette.text_muted),
         ),
         Snapshot::Clear => (
-            "Firewall: other PCs can reach this one.".to_owned(),
+            "Ready to sync on this network.".to_owned(),
             egui::Color32::from(palette.text_muted),
         ),
         Snapshot::Allowed(backend) => (
@@ -458,14 +458,13 @@ fn firewall_block(ui: &mut egui::Ui, state: &mut State) {
         ),
         Snapshot::Unknown(backend) => (
             format!(
-                "{} may be blocking other PCs. Allow DrOryx through it for ports {port} and discovery.",
+                "Windows security may be blocking sync. One approval is needed for {}.",
                 backend.label()
             ),
             egui::Color32::from(palette.danger),
         ),
         Snapshot::PublicNetwork(_) => (
-            "Windows has this network set to Public, so other PCs cannot reach this one. \
-             In Windows Settings → Wi-Fi, open this network and set it to Private, then allow the port here."
+            "This Wi-Fi is marked Public, so Windows may block other PCs. Click Fix automatically."
                 .to_owned(),
             egui::Color32::from(palette.danger),
         ),
@@ -475,14 +474,14 @@ fn firewall_block(ui: &mut egui::Ui, state: &mut State) {
     if status.snapshot.wants_allow() {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!status.busy, |ui| {
-                if secondary_sized(ui, "Allow port", 110.0).clicked() {
+                if secondary_sized(ui, "Fix automatically", 150.0).clicked() {
                     state.firewall_allow_requested = true;
                 }
             });
             if status.busy {
                 components::caption(ui, "Waiting for permission…");
             } else {
-                components::caption(ui, "Asks for the administrator password once.");
+                components::caption(ui, "Windows will ask permission once.");
             }
         });
     }

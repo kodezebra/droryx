@@ -24,33 +24,68 @@ jobs:
       - name: Build the desktop binary
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Give the binary its installer name
+      # Manual dispatch only: the hosted runner is already elevated, so this
+      # exercises the real rule-writing code without touching anyone's PC.
+      - name: Check the firewall rules on the runner
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          .\target\x86_64-pc-windows-msvc\release\desktop.exe --firewall-fix 47832
+          Get-NetFirewallRule -DisplayName 'DrOryx LAN Sync','DrOryx Discovery' |
+            Select-Object DisplayName,Enabled,Action
+          Remove-NetFirewallRule -DisplayName 'DrOryx LAN Sync','DrOryx Discovery'
+
+      - name: Install WiX 3.14 and cargo-wix
+        shell: pwsh
+        run: |
+          choco install wixtoolset --version 3.14.1 -y --no-progress
+          $wix = "${env:ProgramFiles(x86)}\WiX Toolset v3.14"
+          if (Test-Path "$wix\candle.exe") { "WIX=$wix" >> $env:GITHUB_ENV }
+          cargo install cargo-wix --locked
+
+      - name: Give the binaries their setup names
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
         run: |
           $version = if ($env:TAG -match '^\d+\.\d+\.\d+$') { $env:TAG } else { '0.1.0' }
-          $asset = "DrOryx-Setup-$version.exe"
-          Copy-Item target/x86_64-pc-windows-msvc/release/desktop.exe $asset
-          "ASSET=$asset" >> $env:GITHUB_ENV
+          $exe = "DrOryx-Setup-$version.exe"
+          $msi = "DrOryx-Setup-$version.msi"
+          Copy-Item target/x86_64-pc-windows-msvc/release/desktop.exe $exe
+          "ASSET_EXE=$exe" >> $env:GITHUB_ENV
+          "ASSET_MSI=$msi" >> $env:GITHUB_ENV
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build the MSI (firewall rules included)
+        shell: pwsh
+        working-directory: apps/desktop
+        run: |
+          cargo wix --nocapture --target x86_64-pc-windows-msvc --output "$env:GITHUB_WORKSPACE\$env:ASSET_MSI"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ASSET }}
-          path: ${{ env.ASSET }}
+          name: ${{ env.ASSET_EXE }}
+          path: ${{ env.ASSET_EXE }}
           if-no-files-found: error
 
-      - name: Attach the exe to the tag's release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET_MSI }}
+          path: ${{ env.ASSET_MSI }}
+          if-no-files-found: error
+
+      - name: Attach the setup files to the tag's release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-          ASSET: ${{ env.ASSET }}
+          ASSET_EXE: ${{ env.ASSET_EXE }}
+          ASSET_MSI: ${{ env.ASSET_MSI }}
         run: |
           gh release view $env:TAG --repo ${{ github.repository }} 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG $env:ASSET --clobber --repo ${{ github.repository }}
+            gh release upload $env:TAG $env:ASSET_EXE $env:ASSET_MSI --clobber --repo ${{ github.repository }}
           } else {
-            gh release create $env:TAG $env:ASSET --title $env:TAG --notes "Windows desktop build for $env:TAG." --repo ${{ github.repository }}
+            gh release create $env:TAG $env:ASSET_EXE $env:ASSET_MSI --title $env:TAG --notes "Windows desktop build for $env:TAG." --repo ${{ github.repository }}
           }

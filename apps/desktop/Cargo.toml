@@ -3,6 +3,12 @@ name = "desktop"
 version.workspace = true
 edition.workspace = true
 description = "Zedko Clinic - outpatient clinic desktop app"
+authors = ["Kode Zebra"]
+
+[package.metadata.wix]
+eula = false
+compiler-args = ["-ext", "WixFirewallExtension"]
+linker-args = ["-ext", "WixFirewallExtension"]
 
 [dependencies]
 anyhow.workspace = true
@@ -22,6 +28,10 @@ storage.workspace = true
 ui-kit = { workspace = true, features = ["widgets", "icons"] }
 ui-shell.workspace = true
 uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows_firewall.workspace = true
+win-desktop-utils.workspace = true
 
 [lints]
 workspace = true
