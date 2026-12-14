@@ -647,7 +647,7 @@ impl ClinicShell {
         } else if status.syncing {
             "Syncing".to_owned()
         } else if status.error.is_some() {
-            "Peer off · working locally".to_owned()
+            "Sync needs attention · working locally".to_owned()
         } else if let Some(at) = status.last_synced {
             format!("Synced · {}s ago", at.elapsed().as_secs())
         } else {

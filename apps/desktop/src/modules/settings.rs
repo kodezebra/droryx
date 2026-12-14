@@ -180,6 +180,11 @@ fn sync_panel(ui: &mut egui::Ui, state: &mut State) {
                     "Sync is off on this PC.".to_owned(),
                     egui::Color32::from(palette.text_muted),
                 )
+            } else if let Some(error) = state.sync_status.error.as_deref() {
+                (
+                    format!("Sync needs attention — {error}"),
+                    egui::Color32::from(palette.danger),
+                )
             } else if state.sync_status.syncing {
                 (
                     "Syncing now…".to_owned(),
@@ -355,9 +360,10 @@ fn sync_panel(ui: &mut egui::Ui, state: &mut State) {
                         let word = match &p.last_error {
                             None => match &p.last_seen_at {
                                 Some(seen) if !seen.is_empty() => {
-                                    format!("Connected · last seen {seen}")
+                                    let time = seen.get(11..16).unwrap_or(seen);
+                                    format!("Connected · checked {time}")
                                 }
-                                _ => "Connected".to_owned(),
+                                _ => "Paired — first check pending".to_owned(),
                             },
                             Some(error) if error.contains("Wrong pairing code") => {
                                 "Wrong code — pair again".to_owned()
@@ -392,9 +398,10 @@ fn sync_panel(ui: &mut egui::Ui, state: &mut State) {
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new(format!(
-                        "This PC id: {} · port {}",
+                        "This PC id: {} · port {} · rows received: {}",
                         state.device_id().chars().rev().take(8).collect::<String>(),
-                        my_port
+                        my_port,
+                        state.sync_status.applied
                     ))
                     .weak());
                 });

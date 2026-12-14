@@ -645,6 +645,8 @@ pub struct State {
     pub sync_service: crate::sync::Service,
     pub sync_status: crate::sync::Status,
     pub sync_applied_seen: u64,
+    /// Peer ids from the last tick; a change wakes the sync worker at once.
+    pub sync_peer_ids_seen: Option<Vec<String>>,
     pub sync_listener: Option<crate::lan::Listener>,
     pub sync_listener_key: Option<(bool, String, u16, String)>,
     pub sync_peers: Vec<crate::db::SyncPeer>,
@@ -788,6 +790,7 @@ impl State {
             sync_service,
             sync_status: crate::sync::Status::default(),
             sync_applied_seen: 0,
+            sync_peer_ids_seen: None,
             sync_listener: None,
             sync_listener_key: None,
             sync_peers: Vec::new(),
@@ -1470,11 +1473,13 @@ impl State {
         }
 
         let mut applied = 0;
+        let mut reload_peers = false;
         for event in self.sync_service.drain() {
             match event {
                 crate::sync::SyncEvent::Status(status) => {
                     applied = status.applied;
                     self.sync_status = status;
+                    reload_peers = true;
                 }
                 crate::sync::SyncEvent::PairResult(result) => {
                     self.sync_pairing = false;
@@ -1490,11 +1495,30 @@ impl State {
                 }
             }
         }
+        if reload_peers {
+            self.sync_peers = crate::db::sync_peers(self.store.conn()).unwrap_or_default();
+        }
+        if self.settings.sync.enabled {
+            let ids: Vec<String> = self.sync_peers.iter().map(|peer| peer.id.clone()).collect();
+            if self.sync_peer_ids_seen.as_ref() != Some(&ids) {
+                // The receiving PC learns about a peer on the listener thread,
+                // so this is the only place that can wake its worker at once.
+                if self.sync_peer_ids_seen.is_some() {
+                    self.sync_service.now();
+                }
+                self.sync_peer_ids_seen = Some(ids);
+            }
+        }
         if applied > self.sync_applied_seen {
             self.sync_applied_seen = applied;
             let _ = self.refresh();
         }
+        self.sync_ensure_listener();
+    }
 
+    /// Start (or stop) the LAN listener when Settings change. Pairing calls
+    /// this too, so the other PC's ping-back can reach us immediately.
+    fn sync_ensure_listener(&mut self) {
         let sync = &self.settings.sync;
         let key = (
             sync.enabled,
@@ -1549,9 +1573,11 @@ impl State {
         }
         if !self.settings.sync.enabled {
             // Pairing back needs our own listener answering, so pairing is
-            // also how sync gets turned on for this PC.
+            // also how sync gets turned on for this PC. Start it now, not on
+            // the next frame: the other PC calls straight back to verify us.
             self.sync_set_enabled(true);
         }
+        self.sync_ensure_listener();
         self.sync_pairing = true;
         self.sync_service.pair(crate::sync::service::PairJob {
             host: host.trim().to_owned(),
