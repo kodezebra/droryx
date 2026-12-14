@@ -1,6 +1,6 @@
-# Zedko Clinic
+# DrOryx Clinic
 
-Zedko Clinic runs on the clinic's own computer. No internet, no account, no cloud. One file holds everything.
+DrOryx Clinic runs on the clinic's own computer. No internet, no account, no cloud. One file holds everything.
 
 The screen always tells you what to do next. There is nothing to learn before your first patient.
 

@@ -32,7 +32,7 @@ fn main() -> ExitCode {
         let app = shell::ClinicShell::new(state, settings_path);
 
         regions::run_app(
-            "Zedko Clinic",
+            "DrOryx Clinic",
             theme,
             theme::LIGHT,
             theme::DARK,

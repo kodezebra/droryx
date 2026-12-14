@@ -403,6 +403,6 @@ mod tests {
             brand: Brand::from_settings(&Settings::default()),
             ..doc()
         };
-        assert!(content(&pdf(&d)).contains("Zedko Clinic"));
+        assert!(content(&pdf(&d)).contains("DrOryx Clinic"));
     }
 }

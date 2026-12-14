@@ -178,7 +178,7 @@ impl Brand {
     fn display_clinic(&self) -> &str {
         let clinic = self.clinic.trim();
         if clinic.is_empty() {
-            "Zedko Clinic"
+            "DrOryx Clinic"
         } else {
             clinic
         }
@@ -555,7 +555,7 @@ mod tests {
     fn a_brand_mark_is_one_or_two_letters_from_the_clinic_name() {
         assert_eq!(Brand::new("Nakawa Clinic", "", "", "", "").initials(), "NC");
         assert_eq!(Brand::new("Nakawa", "", "", "", "").initials(), "NA");
-        assert_eq!(Brand::default().initials(), "ZC");
+        assert_eq!(Brand::default().initials(), "DC");
     }
 
     #[test]

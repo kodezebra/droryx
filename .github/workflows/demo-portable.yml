@@ -1,0 +1,52 @@
+name: Demo portable build
+
+# Demo only: one portable exe, no installer and no MSI.
+on:
+  push:
+    tags:
+      - 'demo-no-auth'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build the portable desktop binary
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Name the portable exe
+        shell: pwsh
+        run: |
+          $asset = "DrOryx-Demo.exe"
+          Copy-Item target/x86_64-pc-windows-msvc/release/desktop.exe $asset
+          "ASSET=$asset" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+      - name: Attach the exe to the demo release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          ASSET: ${{ env.ASSET }}
+        run: |
+          gh release view $env:TAG --repo ${{ github.repository }} 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $env:ASSET --clobber --repo ${{ github.repository }}
+          } else {
+            gh release create $env:TAG $env:ASSET --title $env:TAG --notes "Portable demo build for $env:TAG. No installer." --repo ${{ github.repository }}
+          }

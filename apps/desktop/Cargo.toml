@@ -2,7 +2,7 @@
 name = "desktop"
 version.workspace = true
 edition.workspace = true
-description = "Zedko Clinic - outpatient clinic desktop app"
+description = "DrOryx Clinic - outpatient clinic desktop app"
 
 [dependencies]
 anyhow.workspace = true

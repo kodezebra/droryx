@@ -104,7 +104,7 @@ impl Settings {
     }
 
     pub fn clinic_name(&self) -> &str {
-        self.clinic_name.as_deref().unwrap_or("Zedko Clinic")
+        self.clinic_name.as_deref().unwrap_or("DrOryx Clinic")
     }
 
     pub fn address(&self) -> &str {
