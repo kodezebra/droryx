@@ -6,6 +6,8 @@ description = "Zedko Clinic - outpatient clinic desktop app"
 
 [dependencies]
 anyhow.workspace = true
+argon2.workspace = true
+getrandom.workspace = true
 app-boot.workspace = true
 config.workspace = true
 egui_extras.workspace = true

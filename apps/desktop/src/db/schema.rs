@@ -542,4 +542,48 @@ pub const MIGRATIONS: &[Migration] = &[
             UPDATE services SET origin = 'local' WHERE sync_seq IS NULL;
         "#,
     },
+    Migration {
+        version: 10,
+        name: "staff_auth",
+        sql: r#"
+            -- Staff credentials, ported from the POS schema (its migration 5):
+            -- the PHC string lives in `credential`, `kind` picks the keyboard,
+            -- and `login_attempts` is local wall-clock policy that never syncs.
+            -- `staff.role` stays the primary hat; `staff_hats` is every hat a
+            -- person holds. Audit ids are plain TEXT with no FK on purpose:
+            -- staff never syncs, so a peer receiving a payment must not fail
+            -- on a person it does not know — the name+hat snapshot is the fact.
+            ALTER TABLE staff RENAME COLUMN pin_hash TO credential;
+            ALTER TABLE staff ADD COLUMN kind TEXT NOT NULL DEFAULT 'pin'
+                CHECK (kind IN ('pin', 'password'));
+
+            CREATE UNIQUE INDEX IF NOT EXISTS staff_name ON staff (name COLLATE NOCASE);
+            CREATE UNIQUE INDEX IF NOT EXISTS staff_one_owner
+                ON staff (role) WHERE role = 'owner';
+
+            CREATE TABLE IF NOT EXISTS staff_hats (
+                staff_id   TEXT NOT NULL REFERENCES staff(id),
+                role       TEXT NOT NULL CHECK (role IN ('front', 'clinician', 'lab', 'pharmacy', 'owner')),
+                is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+                PRIMARY KEY (staff_id, role)
+            );
+            INSERT OR IGNORE INTO staff_hats (staff_id, role, is_primary)
+                SELECT id, role, 1 FROM staff;
+
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                staff_id     TEXT PRIMARY KEY REFERENCES staff(id),
+                failures     INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+                locked_until INTEGER
+            );
+
+            ALTER TABLE encounter_notes ADD COLUMN author_id TEXT;
+            ALTER TABLE encounter_notes ADD COLUMN author_hat TEXT;
+            ALTER TABLE payments ADD COLUMN received_by_id TEXT;
+            ALTER TABLE payments ADD COLUMN received_by_hat TEXT;
+            ALTER TABLE dispenses ADD COLUMN given_by_id TEXT;
+            ALTER TABLE dispenses ADD COLUMN given_by_hat TEXT;
+            ALTER TABLE visit_lines ADD COLUMN waived_by_id TEXT;
+            ALTER TABLE visit_lines ADD COLUMN waived_by_hat TEXT;
+        "#,
+    },
 ];

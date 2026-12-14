@@ -1,6 +1,6 @@
 use super::{Module, primary_button, quiet_button, secondary_sized, text_field};
 use crate::settings::VitalThresholds;
-use crate::state::{ModuleId, State};
+use crate::state::{ModuleId, Role, State};
 use ui_kit::components;
 use ui_kit::icons::Icon;
 use ui_kit::theme::Theme;
@@ -31,6 +31,10 @@ impl Module for Settings {
         display(ui, state);
         ui.add_space(SPACING.md);
         sync_panel(ui, state);
+        if state.role() == Role::Owner {
+            ui.add_space(SPACING.md);
+            crate::auth::staff_card(ui, state);
+        }
     }
 }
 

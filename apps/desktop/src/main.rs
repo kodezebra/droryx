@@ -2,6 +2,7 @@
 // shape is deliberate: each non-tech action reads as one guarded step.
 #![allow(clippy::collapsible_if)]
 
+mod auth;
 mod db;
 mod discovery;
 mod firewall;

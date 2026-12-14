@@ -110,8 +110,17 @@ impl ClinicShell {
             }
         }
         self.state.sync_tick();
+        let had_input = ui.ctx().input(|i| !i.events.is_empty());
+        self.state.note_activity(had_input);
+        self.state.idle_tick();
+        if self.state.locked() {
+            crate::auth::lock_screen(ui, &mut self.state);
+            return;
+        }
         self.keys(ui);
         self.frame(ui);
+        crate::auth::override_modal(ui.ctx(), &mut self.state);
+        crate::auth::hat_switch_modal(ui.ctx(), &mut self.state);
         let commands = self.commands();
         self.palette.show(ui.ctx(), &commands, &mut self.state);
     }
@@ -654,14 +663,19 @@ impl ClinicShell {
         // labels keep the row height the bar itself defines.
         ui.add_space(SPACING.lg);
         ui.label("Working as:");
-        for name in ["Mary", "Dr A", "Lab", "Pharmacy", "Owner"] {
-            let selected = self.state.staff == name;
-            if ui.selectable_label(selected, name).clicked() {
-                self.state.staff = name.to_owned();
-                self.state.set_modules_for_role();
-                if let Err(e) = self.state.refresh() {
-                    self.state.notice = Some(e.to_string());
+        if let Some(session) = self.state.session.clone() {
+            ui.label(components::semibold(&session.name));
+            ui.label(format!("· {}", session.hat.label()));
+            // Only this person's own hats: a doctor who also mans Lab,
+            // Pharmacy and the front desk flips between them here, and the
+            // money hats ask for the PIN again (see `switch_hat`).
+            for hat in session.hats.iter().filter(|hat| **hat != session.hat) {
+                if ui.selectable_label(false, hat.label()).clicked() {
+                    self.state.switch_hat(*hat);
                 }
+            }
+            if quiet_button(ui, "Sign out").clicked() {
+                self.state.lock();
             }
         }
         if let Some(notice) = self.state.notice.take() {
