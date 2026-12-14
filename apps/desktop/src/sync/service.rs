@@ -13,8 +13,8 @@ use anyhow::{Context as _, Result, bail};
 use storage::Store;
 
 use crate::db;
-use crate::sync::client::HttpPeer;
-use crate::sync::protocol::PROTOCOL;
+use crate::sync::client::{HttpPeer, friendly};
+use crate::sync::protocol::{PROTOCOL, PairRequest};
 
 const POLL: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
@@ -23,7 +23,6 @@ pub const PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Debug, Default)]
 pub struct Status {
-    pub peers: usize,
     pub syncing: bool,
     pub last_synced: Option<Instant>,
     pub error: Option<String>,
@@ -34,11 +33,30 @@ pub struct Status {
 #[derive(Clone, Debug)]
 pub enum Event {
     Status(Status),
+    /// Human words for a finished pairing attempt (success notice or the
+    /// reason it failed), shown in Settings where the tap happened.
+    PairResult(Result<String, String>),
+}
+
+/// Everything the worker needs to pair with one PC on the UI's behalf.
+#[derive(Clone, Debug)]
+pub struct PairJob {
+    pub host: String,
+    pub port: u16,
+    /// The other PC's code, typed or picked from discovery. Once only.
+    pub code: String,
+    pub name_hint: String,
+    pub my_device_id: String,
+    pub my_name: String,
+    pub my_host: String,
+    pub my_port: u16,
+    pub my_token: String,
 }
 
 enum Command {
     Enabled(bool),
     Now,
+    Pair(PairJob),
     Stop,
 }
 
@@ -85,6 +103,10 @@ impl Service {
         let _ = self.tx.send(Command::Now);
     }
 
+    pub fn pair(&mut self, job: PairJob) {
+        let _ = self.tx.send(Command::Pair(job));
+    }
+
     pub fn drain(&mut self) -> Vec<Event> {
         self.rx.try_iter().collect()
     }
@@ -127,6 +149,17 @@ fn run(db_path: PathBuf, commands: Receiver<Command>, events: Sender<Event>) {
                 }
             }
             Ok(Command::Now) => backoff = POLL,
+            Ok(Command::Pair(job)) => {
+                let result = pair_peer(&mut store, &job);
+                let paired = result.is_ok();
+                let _ = events.send(Event::PairResult(result));
+                if paired && enabled {
+                    // Land the first pages now, not at the next poll.
+                    let _ = sync_all(&mut store, &events, &mut last_synced, &mut applied_total);
+                    backoff = POLL;
+                }
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -166,7 +199,6 @@ fn sync_all(
     };
 
     let _ = events.send(Event::Status(Status {
-        peers: peers.len(),
         syncing: true,
         last_synced: *last_synced,
         applied: *applied_total,
@@ -182,7 +214,7 @@ fn sync_all(
                 *applied_total += applied as u64;
             }
             Err(error) => {
-                let message = error.to_string();
+                let message = friendly(&error);
                 let _ = db::save_sync_cursor(
                     store.conn(),
                     &peer.id,
@@ -199,7 +231,6 @@ fn sync_all(
         *last_synced = Some(Instant::now());
     }
     let _ = events.send(Event::Status(Status {
-        peers: peers.len(),
         syncing: false,
         last_synced: *last_synced,
         applied: *applied_total,
@@ -208,6 +239,65 @@ fn sync_all(
     Outcome {
         peers: peers.len(),
         ok,
+    }
+}
+
+/// Pair with one PC: the mutual handshake first, and only an older PC
+/// without `/v1/pair` falls back to the classic one-way row.
+fn pair_peer(store: &mut Store, job: &PairJob) -> Result<String, String> {
+    let code = lan_http::pairing::normalize(&job.code)
+        .ok_or_else(|| "That pairing code is not valid. Check it on the other PC".to_owned())?;
+    if job.my_host.trim().is_empty() {
+        return Err(
+            "This PC has no LAN address, so the other PC cannot pair back. Check it is on the network"
+                .to_owned(),
+        );
+    }
+    let peer = HttpPeer::new(&job.host, job.port, &code);
+    let offer = PairRequest {
+        protocol: PROTOCOL,
+        device_id: job.my_device_id.clone(),
+        device_name: job.my_name.clone(),
+        host: job.my_host.clone(),
+        port: job.my_port,
+        token: job.my_token.clone(),
+    };
+    match peer.pair(&offer) {
+        Ok(answer) => {
+            let name = if answer.device_name.trim().is_empty() {
+                job.name_hint.clone()
+            } else {
+                answer.device_name
+            };
+            db::add_or_update_peer(
+                store.conn(),
+                Some(&answer.device_id),
+                &name,
+                &job.host,
+                job.port,
+                &code,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(format!(
+                "Paired with {name}. Both PCs now sync on their own."
+            ))
+        }
+        Err(error) if format!("{error:#}").contains("peer answered 404") => {
+            db::add_or_update_peer(
+                store.conn(),
+                None,
+                &job.name_hint,
+                &job.host,
+                job.port,
+                &code,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(format!(
+                "Paired with {}. That PC runs an older version, so pairing is one-way until it is updated.",
+                job.name_hint
+            ))
+        }
+        Err(error) => Err(friendly(&error)),
     }
 }
 
@@ -305,8 +395,9 @@ mod tests {
         let mut applied = 0;
         for _ in 0..50 {
             for event in service.drain() {
-                let Event::Status(status) = event;
-                applied = applied.max(status.applied);
+                if let Event::Status(status) = event {
+                    applied = applied.max(status.applied);
+                }
             }
             if applied > 0 {
                 break;
@@ -327,6 +418,143 @@ mod tests {
         assert_eq!(count, 1);
         drop(service);
         drop(listener);
+        let _ = std::fs::remove_file(&a_path);
+        let _ = std::fs::remove_file(&b_path);
+    }
+
+    fn pair_job(
+        host: &str,
+        port: u16,
+        code: &str,
+        my_host: &str,
+        my_port: u16,
+        my_token: &str,
+    ) -> PairJob {
+        PairJob {
+            host: host.to_owned(),
+            port,
+            code: code.to_owned(),
+            name_hint: "Back office".to_owned(),
+            my_device_id: "device-a".to_owned(),
+            my_name: "Front desk".to_owned(),
+            my_host: my_host.to_owned(),
+            my_port,
+            my_token: my_token.to_owned(),
+        }
+    }
+
+    /// Two listening PCs, pair once with B's code: both sides must end up
+    /// with a peer row for the other, and B must learn A's address by
+    /// pinging it back rather than trusting the claim.
+    #[test]
+    fn one_code_pairs_both_directions() {
+        let token_a = lan_http::pairing::generate();
+        let token_b = lan_http::pairing::generate();
+        let a_path = temp_db("pair-a");
+        let a_listener = Listener::start(
+            0,
+            Routes {
+                token: token_a.clone(),
+                device_name: "Front desk".to_owned(),
+                device_id: "device-a".to_owned(),
+            },
+            &a_path,
+        )
+        .expect("listener a");
+        let a_listener_port = a_listener.port();
+        let b_path = temp_db("pair-b");
+        let b_listener = Listener::start(
+            0,
+            Routes {
+                token: token_b.clone(),
+                device_name: "Back office".to_owned(),
+                device_id: "device-b".to_owned(),
+            },
+            &b_path,
+        )
+        .expect("listener b");
+
+        let mut service = Service::new(a_path.clone());
+        service.set_enabled(true);
+        service.pair(pair_job(
+            "127.0.0.1",
+            b_listener.port(),
+            &token_b,
+            "127.0.0.1",
+            a_listener.port(),
+            &token_a,
+        ));
+        let mut result = None;
+        for _ in 0..80 {
+            for event in service.drain() {
+                if let Event::PairResult(outcome) = event {
+                    result = Some(outcome);
+                }
+            }
+            if result.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let message = result
+            .expect("pairing result")
+            .expect("pairing should succeed");
+        assert!(message.contains("Back office"), "{message}");
+        drop(service);
+
+        let a = Store::open(&a_path).expect("reopen a");
+        let a_peers = db::sync_peers(a.conn()).expect("a peers");
+        assert_eq!(a_peers.len(), 1);
+        assert_eq!(a_peers[0].device_id.as_deref(), Some("device-b"));
+        assert_eq!(a_peers[0].token, token_b);
+
+        drop(a_listener);
+        drop(b_listener);
+        let b = Store::open(&b_path).expect("reopen b");
+        let b_peers = db::sync_peers(b.conn()).expect("b peers");
+        assert_eq!(b_peers.len(), 1, "B pairs back from the same handshake");
+        assert_eq!(b_peers[0].device_id.as_deref(), Some("device-a"));
+        assert_eq!(b_peers[0].token, token_a);
+        assert_eq!(b_peers[0].port, a_listener_port);
+        let _ = std::fs::remove_file(&a_path);
+        let _ = std::fs::remove_file(&b_path);
+    }
+
+    #[test]
+    fn a_wrong_code_pairs_nothing() {
+        let token_b = lan_http::pairing::generate();
+        let b_path = temp_db("pair-wrong-b");
+        let b_listener = Listener::start(
+            0,
+            Routes {
+                token: token_b,
+                device_name: "Back office".to_owned(),
+                device_id: "device-b".to_owned(),
+            },
+            &b_path,
+        )
+        .expect("listener b");
+        let a_path = temp_db("pair-wrong-a");
+        let mut store = Store::open(&a_path).expect("open a");
+        let wrong = lan_http::pairing::generate();
+        let job = pair_job(
+            "127.0.0.1",
+            b_listener.port(),
+            &wrong,
+            "127.0.0.1",
+            47_832,
+            &lan_http::pairing::generate(),
+        );
+        let error = pair_peer(&mut store, &job).expect_err("wrong code must fail");
+        assert!(error.contains("Wrong pairing code"), "{error}");
+        assert!(db::sync_peers(store.conn()).expect("peers").is_empty());
+        drop(store);
+        drop(b_listener);
+        let b = Store::open(&b_path).expect("reopen b");
+        assert!(
+            db::sync_peers(b.conn()).expect("b peers").is_empty(),
+            "the receiver must not remember a refused pairing"
+        );
         let _ = std::fs::remove_file(&a_path);
         let _ = std::fs::remove_file(&b_path);
     }

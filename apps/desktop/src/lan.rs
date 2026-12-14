@@ -9,7 +9,8 @@ use lan_http::server::{Incoming, Reply, Server};
 use storage::Store;
 
 use crate::db;
-use crate::sync::protocol::{PROTOCOL, Ping, PullRequest, PullResponse};
+use crate::sync::client::HttpPeer;
+use crate::sync::protocol::{PROTOCOL, PairRequest, PairResponse, Ping, PullRequest, PullResponse};
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_PAGE: usize = 200;
@@ -60,6 +61,7 @@ impl Handler {
         }
         match incoming.path.as_str() {
             "/v1/ping" => self.ping(),
+            "/v1/pair" => self.pair(&incoming),
             "/v1/sync/pull" => self.pull(&incoming),
             _ => Reply::json(404, r#"{"ok":false,"error":"no such route"}"#),
         }
@@ -76,6 +78,59 @@ impl Handler {
             protocol: PROTOCOL,
             device_id: self.routes.device_id.clone(),
             device_name: self.routes.device_name.clone(),
+        };
+        Reply::json(200, serde_json::to_vec(&body).unwrap_or_default())
+    }
+
+    /// Pair back with a PC that presented our code. The header check above
+    /// already proved knowledge of our code; now verify the claimed address
+    /// really answers with the offered code, then remember that PC as a
+    /// peer. Only then hand back our identity.
+    fn pair(&mut self, incoming: &Incoming) -> Reply {
+        let request: PairRequest = match serde_json::from_slice(&incoming.body) {
+            Ok(request) => request,
+            Err(_) => return Reply::json(400, r#"{"ok":false,"error":"expected a pair request"}"#),
+        };
+        if request.protocol != 0 && request.protocol != PROTOCOL {
+            return Reply::json(400, r#"{"ok":false,"error":"protocol mismatch"}"#);
+        }
+        let Some(token) = lan_http::pairing::normalize(&request.token) else {
+            return Reply::json(400, r#"{"ok":false,"error":"bad pairing offer"}"#);
+        };
+        if request.device_id.is_empty()
+            || request.device_id == self.routes.device_id
+            || request.host.trim().is_empty()
+            || request.port == 0
+        {
+            return Reply::json(400, r#"{"ok":false,"error":"bad pairing offer"}"#);
+        }
+        // Believe the address only once it answers a ping with its own code.
+        let claimant = HttpPeer::new(request.host.trim(), request.port, &token);
+        match claimant.ping() {
+            Ok(ping) if ping.device_id == request.device_id => {}
+            _ => {
+                return Reply::json(
+                    400,
+                    r#"{"ok":false,"error":"offered address did not answer"}"#,
+                );
+            }
+        }
+        if let Err(error) = db::add_or_update_peer(
+            self.store.conn(),
+            Some(&request.device_id),
+            &request.device_name,
+            request.host.trim(),
+            request.port,
+            &token,
+        ) {
+            eprintln!("pairing: could not save peer: {error}");
+            return Reply::json(500, r#"{"ok":false,"error":"could not save the pairing"}"#);
+        }
+        let body = PairResponse {
+            protocol: PROTOCOL,
+            device_id: self.routes.device_id.clone(),
+            device_name: self.routes.device_name.clone(),
+            token: self.routes.token.clone(),
         };
         Reply::json(200, serde_json::to_vec(&body).unwrap_or_default())
     }

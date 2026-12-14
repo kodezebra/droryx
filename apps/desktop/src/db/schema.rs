@@ -586,4 +586,16 @@ pub const MIGRATIONS: &[Migration] = &[
             ALTER TABLE visit_lines ADD COLUMN waived_by_hat TEXT;
         "#,
     },
+    Migration {
+        version: 11,
+        name: "peer_device_id",
+        sql: r#"
+            -- A peer is a PC identity, not an IP row. device_id lets discovery
+            -- refresh a known peer's address when DHCP moves it, so pairing
+            -- survives forever. Legacy rows keep NULL until rediscovered.
+            ALTER TABLE sync_peers ADD COLUMN device_id TEXT;
+            CREATE UNIQUE INDEX IF NOT EXISTS sync_peers_device
+                ON sync_peers (device_id) WHERE device_id IS NOT NULL;
+        "#,
+    },
 ];

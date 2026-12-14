@@ -18,6 +18,10 @@ pub enum Snapshot {
     Clear,
     Allowed(Backend),
     Unknown(Backend),
+    /// Windows only: the network is Public, where Private-profile rules do
+    /// not apply. The fix is switching the network type, not more rules.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    PublicNetwork(Backend),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +44,10 @@ impl Backend {
 
 impl Snapshot {
     pub fn wants_allow(&self) -> bool {
-        matches!(self, Self::Unknown(_))
+        matches!(self, Self::Unknown(_) | Self::PublicNetwork(_))
     }
 
-    pub fn command(&self, port: u16, exe: &str) -> Option<String> {
+    pub fn command(&self, port: u16, _exe: &str) -> Option<String> {
         match self {
             Self::Unknown(Backend::Firewalld) => Some(format!(
                 "sudo firewall-cmd --permanent --add-port={port}/tcp --add-port=5353/udp && \
@@ -52,12 +56,15 @@ impl Snapshot {
             Self::Unknown(Backend::Ufw) => Some(format!(
                 "sudo ufw allow {port}/tcp && sudo ufw allow 5353/udp"
             )),
-            Self::Unknown(Backend::Defender) => Some(format!(
-                "netsh advfirewall firewall add rule name=\"DrOryx\" dir=in action=allow \
-                 program=\"{exe}\" enable=yes profile=private protocol=TCP localport={port} && \
-                 netsh advfirewall firewall add rule name=\"DrOryx Discovery\" dir=in action=allow \
-                 program=\"{exe}\" enable=yes profile=private protocol=UDP localport=5353"
-            )),
+            Self::Unknown(Backend::Defender) | Self::PublicNetwork(Backend::Defender) => {
+                Some(format!(
+                    "Remove-NetFirewallRule -DisplayName 'DrOryx Sync','DrOryx','DrOryx Discovery' -ErrorAction SilentlyContinue; \
+                     New-NetFirewallRule -DisplayName 'DrOryx Sync' -Direction Inbound -Action Allow \
+                     -Protocol TCP -LocalPort {port} -Profile Private,Domain -RemoteAddress LocalSubnet; \
+                     New-NetFirewallRule -DisplayName 'DrOryx Discovery' -Direction Inbound -Action Allow \
+                     -Protocol UDP -LocalPort 5353 -Profile Private,Domain -RemoteAddress LocalSubnet"
+                ))
+            }
             _ => None,
         }
     }
@@ -292,61 +299,97 @@ mod platform {
     use super::{Backend, Snapshot};
 
     pub(super) fn probe(_port: u16) -> Snapshot {
-        if rule_enabled("DrOryx") && rule_enabled("DrOryx Discovery") {
+        if rule_enabled("DrOryx Sync") && rule_enabled("DrOryx Discovery") {
             Snapshot::Allowed(Backend::Defender)
+        } else if network_is_public() {
+            Snapshot::PublicNetwork(Backend::Defender)
         } else {
             Snapshot::Unknown(Backend::Defender)
         }
     }
 
+    /// Ask about a rule's Enabled state through PowerShell's own objects, so
+    /// the answer does not depend on the Windows display language the way
+    /// scraping `netsh` text ("Enabled: Yes") did.
     fn rule_enabled(name: &str) -> bool {
-        let Ok(output) = Command::new("netsh")
+        powershell_bool(&format!(
+            "(Get-NetFirewallRule -DisplayName '{name}' -ErrorAction SilentlyContinue | Select-Object -First 1).Enabled"
+        ))
+    }
+
+    fn network_is_public() -> bool {
+        let Ok(output) = Command::new("powershell")
             .args([
-                "advfirewall",
-                "firewall",
-                "show",
-                "rule",
-                &format!("name={name}"),
+                "-NoProfile",
+                "-Command",
+                "(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Select-Object -First 1).NetworkCategory",
             ])
             .output()
         else {
             return false;
         };
-        let text = String::from_utf8_lossy(&output.stdout);
-        output.status.success() && text.contains(name) && text.contains("Enabled: Yes")
+        String::from_utf8_lossy(&output.stdout).trim() == "Public"
+    }
+
+    fn powershell_bool(script: &str) -> bool {
+        let Ok(output) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+        else {
+            return false;
+        };
+        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "True"
     }
 
     pub(super) fn allow(port: u16) -> Result<Option<Backend>, String> {
-        let exe = std::env::current_exe()
-            .map_err(|error| format!("Could not find this program: {error}"))?
-            .to_string_lossy()
-            .into_owned();
-        let program = format!("program=\"{}\"", exe.replace('"', "\"\""));
+        // One elevated script, one UAC prompt, both rules: delete-then-create
+        // keeps reruns idempotent, port rules survive exe updates/moves, and
+        // LocalSubnet keeps the opening scoped to this clinic's own LAN.
         let script = format!(
-            "$ErrorActionPreference='Stop'; \
-             Start-Process -FilePath netsh -Verb RunAs -Wait -ArgumentList \
-             @('advfirewall','firewall','add','rule','name=DrOryx','dir=in',\
-             'action=allow','{program}','enable=yes','profile=private',\
-             'protocol=TCP','localport={port}'); \
-             Start-Process -FilePath netsh -Verb RunAs -Wait -ArgumentList \
-             @('advfirewall','firewall','add','rule','name=DrOryx Discovery','dir=in',\
-             'action=allow','{program}','enable=yes','profile=private',\
-             'protocol=UDP','localport=5353')"
+            "$ErrorActionPreference='Stop'\n\
+             Remove-NetFirewallRule -DisplayName 'DrOryx Sync','DrOryx','DrOryx Discovery' -ErrorAction SilentlyContinue\n\
+             New-NetFirewallRule -DisplayName 'DrOryx Sync' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -Profile Private,Domain -RemoteAddress LocalSubnet\n\
+             New-NetFirewallRule -DisplayName 'DrOryx Discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile Private,Domain -RemoteAddress LocalSubnet\n"
         );
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .output()
-            .map_err(|error| format!("Could not ask for permission: {error}"))?;
-        if output.status.success() {
-            Ok(Some(Backend::Defender))
-        } else {
-            let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            Err(if message.is_empty() {
-                "Permission was dismissed or netsh failed.".to_owned()
+        let path = std::env::temp_dir().join(format!("droryx-firewall-{}.ps1", std::process::id()));
+        let run = (|| -> Result<(), String> {
+            std::fs::write(&path, &script)
+                .map_err(|error| format!("Could not prepare the permission request: {error}"))?;
+            let argument = format!(
+                "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+                path.to_string_lossy().replace('"', "")
+            );
+            let output = Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "Start-Process powershell -Verb RunAs -Wait -ArgumentList '{argument}'"
+                    ),
+                ])
+                .output()
+                .map_err(|error| format!("Could not ask for permission: {error}"))?;
+            if output.status.success() {
+                Ok(())
             } else {
-                message
-            })
-        }
+                let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                Err(if message.is_empty() {
+                    "Permission was dismissed or the firewall update failed.".to_owned()
+                } else {
+                    message
+                })
+            }
+        })();
+        let _ = std::fs::remove_file(&path);
+        // The elevated window closes either way, so success is only real
+        // once a fresh probe sees the rules in place.
+        run.and_then(|()| match probe(port) {
+            Snapshot::Allowed(_) => Ok(Some(Backend::Defender)),
+            _ => Err(
+                "The firewall rules did not take effect. Try again, or run the command below."
+                    .to_owned(),
+            ),
+        })
     }
 }
 
@@ -372,5 +415,11 @@ mod tests {
         let command = snapshot.command(47832, "exe").expect("fallback");
         assert!(command.contains("47832/tcp"));
         assert!(!Snapshot::Allowed(Backend::Ufw).wants_allow());
+        let defender = Snapshot::Unknown(Backend::Defender)
+            .command(47832, "exe")
+            .expect("fallback");
+        assert!(defender.contains("New-NetFirewallRule"), "{defender}");
+        assert!(defender.contains("LocalSubnet"), "{defender}");
+        assert!(Snapshot::PublicNetwork(Backend::Defender).wants_allow());
     }
 }

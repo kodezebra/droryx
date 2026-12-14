@@ -58,11 +58,15 @@ const METADATA: [&str; 4] = ["sync_seq", "origin", "lamport", "deleted_at"];
 #[derive(Clone, Debug)]
 pub struct SyncPeer {
     pub id: String,
+    /// The remote install's stable id (migration 11). `None` for legacy rows
+    /// paired before peers carried an identity; discovery fills it on sight.
+    pub device_id: Option<String>,
     pub name: String,
     pub host: String,
     pub port: u16,
     pub token: String,
     pub last_pulled_seq: i64,
+    pub last_seen_at: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -109,23 +113,27 @@ pub fn ensure_device_id(conn: &Connection) -> Result<String> {
 
 pub fn sync_peers(conn: &Connection) -> Result<Vec<SyncPeer>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, host, port, token, last_pulled_seq, last_error
+        "SELECT id, device_id, name, host, port, token, last_pulled_seq,
+                last_seen_at, last_error
            FROM sync_peers ORDER BY rowid",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(SyncPeer {
             id: r.get(0)?,
-            name: r.get(1)?,
-            host: r.get(2)?,
-            port: r.get::<_, i64>(3)? as u16,
-            token: r.get(4)?,
-            last_pulled_seq: r.get(5)?,
-            last_error: r.get(6)?,
+            device_id: r.get(1)?,
+            name: r.get(2)?,
+            host: r.get(3)?,
+            port: r.get::<_, i64>(4)? as u16,
+            token: r.get(5)?,
+            last_pulled_seq: r.get(6)?,
+            last_seen_at: r.get(7)?,
+            last_error: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+#[allow(dead_code)]
 pub fn add_sync_peer(
     conn: &Connection,
     name: &str,
@@ -133,23 +141,81 @@ pub fn add_sync_peer(
     port: u16,
     token: &str,
 ) -> Result<()> {
+    add_or_update_peer(conn, None, name, host, port, token).map(|_| ())
+}
+
+/// Insert a peer, or refresh the existing row for the same PC. Identity is
+/// the remote `device_id` when known, else host+port; either way a re-pair
+/// or a rediscovery updates the row instead of duplicating it.
+pub fn add_or_update_peer(
+    conn: &Connection,
+    device_id: Option<&str>,
+    name: &str,
+    host: &str,
+    port: u16,
+    token: &str,
+) -> Result<String> {
     let token = lan_http::pairing::normalize(token)
         .ok_or_else(|| anyhow::anyhow!("that pairing code is not valid"))?;
-    if host.trim().is_empty() || port == 0 {
+    let host = host.trim();
+    if host.is_empty() || port == 0 {
         bail!("a peer needs an address and a port");
     }
+    let device_id = device_id.map(str::trim).filter(|id| !id.is_empty());
+    let existing: Option<String> = match device_id {
+        Some(id) => conn
+            .query_row(
+                "SELECT id FROM sync_peers WHERE device_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .ok(),
+        None => conn
+            .query_row(
+                "SELECT id FROM sync_peers WHERE host = ?1 AND port = ?2",
+                params![host, port as i64],
+                |r| r.get(0),
+            )
+            .ok(),
+    };
+    if let Some(id) = existing {
+        conn.execute(
+            "UPDATE sync_peers SET device_id = COALESCE(?2, device_id),
+                    name = ?3, host = ?4, port = ?5, token = ?6, last_error = NULL
+             WHERE id = ?1",
+            params![id, device_id, name.trim(), host, port as i64, token],
+        )?;
+        return Ok(id);
+    }
+    let id = super::new_id();
     conn.execute(
-        "INSERT INTO sync_peers (id, name, host, port, token)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            super::new_id(),
-            name.trim(),
-            host.trim(),
-            port as i64,
-            token
-        ],
+        "INSERT INTO sync_peers (id, device_id, name, host, port, token)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, device_id, name.trim(), host, port as i64, token],
     )?;
-    Ok(())
+    Ok(id)
+}
+
+/// Refresh a known peer's address from discovery. Returns `true` when the
+/// stored endpoint actually changed (the caller then syncs right away).
+pub fn update_peer_endpoint(
+    conn: &Connection,
+    device_id: &str,
+    name: &str,
+    host: &str,
+    port: u16,
+) -> bool {
+    // Adopt the identity onto a legacy row that matches by endpoint, else
+    // match by identity outright.
+    let updated = conn
+        .execute(
+            "UPDATE sync_peers SET device_id = ?1, name = ?4, host = ?2, port = ?3
+             WHERE device_id = ?1
+                OR (device_id IS NULL AND host = ?2 AND port = ?3)",
+            params![device_id, host.trim(), port as i64, name.trim()],
+        )
+        .unwrap_or(0);
+    updated > 0
 }
 
 pub fn remove_sync_peer(conn: &Connection, id: &str) -> Result<()> {
@@ -411,6 +477,47 @@ mod tests {
         assert_eq!(first, 1);
         assert_eq!(second, 1, "replaying a page must not duplicate rows");
         let _ = visit;
+    }
+
+    #[test]
+    fn re_pairing_refreshes_one_row_and_discovery_moves_it() {
+        let store = store();
+        let conn = store.conn();
+        let token = lan_http::pairing::generate();
+        let first = add_or_update_peer(
+            conn,
+            Some("device-b"),
+            "Back",
+            "192.168.1.20",
+            47_832,
+            &token,
+        )
+        .expect("first pair");
+        let second = add_or_update_peer(
+            conn,
+            Some("device-b"),
+            "Back office",
+            "192.168.1.20",
+            47_832,
+            &token,
+        )
+        .expect("re-pair");
+        assert_eq!(first, second, "same device_id must refresh, not duplicate");
+        assert_eq!(sync_peers(conn).expect("peers").len(), 1);
+
+        assert!(update_peer_endpoint(
+            conn,
+            "device-b",
+            "Back office",
+            "192.168.1.44",
+            47_832
+        ));
+        let peers = sync_peers(conn).expect("peers");
+        assert_eq!(
+            peers[0].host, "192.168.1.44",
+            "DHCP move follows the identity"
+        );
+        assert_eq!(peers[0].name, "Back office");
     }
 
     #[test]
