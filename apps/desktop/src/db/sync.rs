@@ -224,9 +224,13 @@ pub fn remove_sync_peer(conn: &Connection, id: &str) -> Result<()> {
 }
 
 pub fn save_sync_cursor(conn: &Connection, id: &str, seq: i64, error: Option<&str>) -> Result<()> {
+    // A failed check is not a successful check-in. Keep the last good time
+    // so the UI can tell "connected" from "tried and failed".
     conn.execute(
         "UPDATE sync_peers
-            SET last_pulled_seq = ?2, last_seen_at = datetime('now'), last_error = ?3
+            SET last_pulled_seq = ?2,
+                last_seen_at = CASE WHEN ?3 IS NULL THEN datetime('now') ELSE last_seen_at END,
+                last_error = ?3
           WHERE id = ?1",
         params![id, seq, error],
     )?;
@@ -477,6 +481,37 @@ mod tests {
         assert_eq!(first, 1);
         assert_eq!(second, 1, "replaying a page must not duplicate rows");
         let _ = visit;
+    }
+
+    #[test]
+    fn a_failed_check_does_not_erase_the_last_good_check() {
+        let store = store();
+        let conn = store.conn();
+        let id = add_or_update_peer(
+            conn,
+            Some("device-b"),
+            "Back office",
+            "192.168.1.20",
+            47_832,
+            &lan_http::pairing::generate(),
+        )
+        .expect("peer");
+        save_sync_cursor(conn, &id, 5, None).expect("good check");
+        let good = sync_peers(conn)
+            .expect("peers")
+            .into_iter()
+            .next()
+            .expect("peer")
+            .last_seen_at;
+        assert!(good.is_some());
+        save_sync_cursor(conn, &id, 5, Some("Not reachable")).expect("bad check");
+        let peer = sync_peers(conn)
+            .expect("peers")
+            .into_iter()
+            .next()
+            .expect("peer");
+        assert_eq!(peer.last_seen_at, good);
+        assert_eq!(peer.last_error.as_deref(), Some("Not reachable"));
     }
 
     #[test]

@@ -86,6 +86,7 @@
         <Property Id='DiskPrompt' Value='desktop Installation'/>
 
         <Directory Id='TARGETDIR' Name='SourceDir'>
+            <Directory Id='DesktopFolder' Name='Desktop'/>
             <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
                 <Directory Id='APPLICATIONFOLDER' Name='desktop'>
                     
@@ -145,6 +146,13 @@
                                     Scope='any'
                                     Profile='all'
                                     IgnoreFailure='no'/>
+                                <Shortcut
+                                    Id='DesktopShortcut'
+                                    Directory='DesktopFolder'
+                                    Name='DrOryx Clinic'
+                                    Target='[!exe0]'
+                                    WorkingDirectory='Bin'
+                                    Description='DrOryx Clinic'/>
                             </File>
                         </Component>
                     </Directory>

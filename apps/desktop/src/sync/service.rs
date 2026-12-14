@@ -520,6 +520,120 @@ mod tests {
         let _ = std::fs::remove_file(&b_path);
     }
 
+    /// Pairing is only half the story: a patient written on A must reach B,
+    /// and one written on B must reach A. Both directions use the same pull
+    /// loop, so this is the test that would have caught missing data.
+    #[test]
+    fn paired_pcs_copy_changes_both_ways() {
+        let token_a = lan_http::pairing::generate();
+        let token_b = lan_http::pairing::generate();
+        let a_path = temp_db("flow-a");
+        let b_path = temp_db("flow-b");
+        {
+            let store = Store::open(&a_path).expect("open a");
+            create_patient(store.conn(), "Anna", "071", None, "", "").expect("patient on a");
+        }
+        let a_listener = Listener::start(
+            0,
+            Routes {
+                token: token_a.clone(),
+                device_name: "Front desk".to_owned(),
+                device_id: "device-a".to_owned(),
+            },
+            &a_path,
+        )
+        .expect("listener a");
+        let a_port = a_listener.port();
+        let b_listener = Listener::start(
+            0,
+            Routes {
+                token: token_b.clone(),
+                device_name: "Back office".to_owned(),
+                device_id: "device-b".to_owned(),
+            },
+            &b_path,
+        )
+        .expect("listener b");
+        let b_port = b_listener.port();
+
+        let mut service_a = Service::new(a_path.clone());
+        service_a.set_enabled(true);
+        service_a.pair(pair_job(
+            "127.0.0.1",
+            b_port,
+            &token_b,
+            "127.0.0.1",
+            a_port,
+            &token_a,
+        ));
+        let mut paired = false;
+        for _ in 0..80 {
+            for event in service_a.drain() {
+                if let Event::PairResult(Ok(_)) = event {
+                    paired = true;
+                }
+            }
+            if paired {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(paired, "pairing should succeed");
+
+        let mut service_b = Service::new(b_path.clone());
+        service_b.set_enabled(true);
+        service_b.now();
+        let mut arrived = false;
+        for _ in 0..80 {
+            let b = Store::open(&b_path).expect("reopen b");
+            let count: i64 = b
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM patients WHERE full_name = 'Anna'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count");
+            if count > 0 {
+                arrived = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(arrived, "B should receive A's patient");
+
+        {
+            let store = Store::open(&b_path).expect("open b again");
+            create_patient(store.conn(), "Bobby", "072", None, "", "").expect("patient on b");
+        }
+        service_a.now();
+        let mut arrived = false;
+        for _ in 0..80 {
+            let a = Store::open(&a_path).expect("reopen a");
+            let count: i64 = a
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM patients WHERE full_name = 'Bobby'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count");
+            if count > 0 {
+                arrived = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(arrived, "A should receive B's patient");
+
+        drop(service_b);
+        drop(service_a);
+        drop(b_listener);
+        drop(a_listener);
+        let _ = std::fs::remove_file(&a_path);
+        let _ = std::fs::remove_file(&b_path);
+    }
+
     #[test]
     fn a_wrong_code_pairs_nothing() {
         let token_b = lan_http::pairing::generate();
