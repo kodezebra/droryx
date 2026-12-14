@@ -150,6 +150,7 @@
                                     Id='DesktopShortcut'
                                     Directory='DesktopFolder'
                                     Name='DrOryx Clinic'
+                                    Advertise='yes'
                                     WorkingDirectory='Bin'
                                     Description='DrOryx Clinic'/>
                             </File>
