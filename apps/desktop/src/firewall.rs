@@ -57,12 +57,17 @@ impl Snapshot {
                 "sudo ufw allow {port}/tcp && sudo ufw allow 5353/udp"
             )),
             Self::Unknown(Backend::Defender) | Self::PublicNetwork(Backend::Defender) => {
+                // netsh, not the PowerShell cmdlets: the person copying this
+                // is usually looking at Command Prompt, where
+                // New-NetFirewallRule is "not recognized". netsh exists in
+                // every Windows shell (delete lines report "no rules match"
+                // on first run — harmless).
                 Some(format!(
-                    "Remove-NetFirewallRule -DisplayName 'DrOryx Sync','DrOryx','DrOryx Discovery' -ErrorAction SilentlyContinue; \
-                     New-NetFirewallRule -DisplayName 'DrOryx Sync' -Direction Inbound -Action Allow \
-                     -Protocol TCP -LocalPort {port} -Profile Private,Domain -RemoteAddress LocalSubnet; \
-                     New-NetFirewallRule -DisplayName 'DrOryx Discovery' -Direction Inbound -Action Allow \
-                     -Protocol UDP -LocalPort 5353 -Profile Private,Domain -RemoteAddress LocalSubnet"
+                    "netsh advfirewall firewall delete rule name=\"DrOryx\"\n\
+                     netsh advfirewall firewall delete rule name=\"DrOryx Sync\"\n\
+                     netsh advfirewall firewall delete rule name=\"DrOryx Discovery\"\n\
+                     netsh advfirewall firewall add rule name=\"DrOryx Sync\" dir=in action=allow protocol=TCP localport={port} profile=private,domain remoteip=localsubnet enable=yes\n\
+                     netsh advfirewall firewall add rule name=\"DrOryx Discovery\" dir=in action=allow protocol=UDP localport=5353 profile=private,domain remoteip=localsubnet enable=yes"
                 ))
             }
             _ => None,
@@ -418,8 +423,13 @@ mod tests {
         let defender = Snapshot::Unknown(Backend::Defender)
             .command(47832, "exe")
             .expect("fallback");
-        assert!(defender.contains("New-NetFirewallRule"), "{defender}");
-        assert!(defender.contains("LocalSubnet"), "{defender}");
+        // The fallback must run in Command Prompt too, not only PowerShell.
+        assert!(
+            defender.contains("netsh advfirewall firewall add rule"),
+            "{defender}"
+        );
+        assert!(defender.contains("remoteip=localsubnet"), "{defender}");
+        assert!(defender.contains("localport=47832"), "{defender}");
         assert!(Snapshot::PublicNetwork(Backend::Defender).wants_allow());
     }
 }

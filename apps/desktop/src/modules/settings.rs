@@ -490,15 +490,17 @@ fn firewall_block(ui: &mut egui::Ui, state: &mut State) {
         ui.label(egui::RichText::new(error).color(egui::Color32::from(palette.danger)));
     }
     if let Some(command) = status.snapshot.command(port, &exe) {
-        egui::CollapsingHeader::new("Run the firewall command yourself (admin terminal)")
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    components::caption(ui, &command);
-                    if quiet_button(ui, "Copy").clicked() {
-                        ui.ctx().copy_text(command.clone());
-                    }
-                });
+        egui::CollapsingHeader::new(
+            "Run the firewall command yourself (Administrator Command Prompt or PowerShell)",
+        )
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                components::caption(ui, &command);
+                if quiet_button(ui, "Copy").clicked() {
+                    ui.ctx().copy_text(command.clone());
+                }
             });
+        });
     }
 }
