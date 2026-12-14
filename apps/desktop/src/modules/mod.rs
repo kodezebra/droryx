@@ -73,6 +73,30 @@ pub(crate) fn text_field(
     .inner
 }
 
+/// The same fixed-width field with the characters replaced by dots. A PIN
+/// typed at a busy desk is read over shoulders; only the screen forgets.
+pub(crate) fn secret_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
+    let palette = theme::current(ui.ctx());
+    ui.scope(|ui| {
+        components::focus_ring(ui);
+        ui.visuals_mut().widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, egui::Color32::from(palette.border_strong));
+        ui.add_sized(
+            [width, 40.0],
+            egui::TextEdit::singleline(text)
+                .password(true)
+                .hint_text(hint)
+                .margin(egui::vec2(SPACING.sm, SPACING.sm)),
+        )
+    })
+    .inner
+}
+
 /// A labelled single-line field with a unit suffix and an optional inline
 /// warning. Border colour is the only validation cue; there is no popup.
 pub(crate) fn unit_input(

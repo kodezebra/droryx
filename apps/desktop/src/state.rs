@@ -28,6 +28,199 @@ pub enum Role {
     Owner,
 }
 
+impl Role {
+    pub const ALL: [Role; 5] = [
+        Role::Front,
+        Role::Clinician,
+        Role::Lab,
+        Role::Pharmacy,
+        Role::Owner,
+    ];
+
+    /// The value stored in `staff.role` / `staff_hats.role`. Stable: it is in
+    /// a shipped migration.
+    pub fn key(self) -> &'static str {
+        match self {
+            Role::Front => "front",
+            Role::Clinician => "clinician",
+            Role::Lab => "lab",
+            Role::Pharmacy => "pharmacy",
+            Role::Owner => "owner",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Role::ALL.into_iter().find(|role| role.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Front => "Front desk",
+            Role::Clinician => "Clinician",
+            Role::Lab => "Lab",
+            Role::Pharmacy => "Pharmacy",
+            Role::Owner => "Owner",
+        }
+    }
+
+    /// Hats that ever see money. Putting one on asks for the PIN again.
+    pub fn is_money(self) -> bool {
+        matches!(self, Role::Front | Role::Owner)
+    }
+
+    /// How long the current hat waits before locking itself. The owner is
+    /// trusted with the back office; everyone else locks sooner.
+    pub fn idle_timeout(self) -> std::time::Duration {
+        match self {
+            Role::Owner => std::time::Duration::from_secs(15 * 60),
+            _ => std::time::Duration::from_secs(5 * 60),
+        }
+    }
+}
+
+/// Who is signed in, and which of their hats is on. `hats[0]`-ordering is the
+/// stored order (primary first); `hat` is the one currently worn.
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub user_id: String,
+    pub name: String,
+    pub hat: Role,
+    pub hats: Vec<Role>,
+}
+
+impl Session {
+    pub fn from_user(user: &crate::db::User) -> Self {
+        Self {
+            user_id: user.id.clone(),
+            name: user.name.clone(),
+            hat: user.role,
+            hats: user.hats.clone(),
+        }
+    }
+}
+
+/// The lock screen: the person picked, and the secret being typed.
+#[derive(Default)]
+pub struct SignIn {
+    pub user_id: Option<String>,
+    pub secret: String,
+    pub error: Option<String>,
+    pub locked_until: Option<i64>,
+    pub focus: bool,
+}
+
+/// First-run setup: the one account that can create the others.
+pub struct Setup {
+    pub name: String,
+    pub password: String,
+    pub confirm: String,
+    pub error: Option<String>,
+    /// The recovery code, once the owner exists and until it is acknowledged.
+    /// While this is set the workspace stays hidden.
+    pub code: Option<String>,
+    pub focus: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            password: String::new(),
+            confirm: String::new(),
+            error: None,
+            code: None,
+            focus: true,
+        }
+    }
+}
+
+/// The forgotten-owner-password flow.
+#[derive(Default)]
+pub struct Recovery {
+    pub code: String,
+    pub password: String,
+    pub confirm: String,
+    pub error: Option<String>,
+    /// The replacement code, shown before the way back to the lock screen.
+    pub new_code: Option<String>,
+}
+
+/// A fee waiver waiting for the owner to approve it in place.
+pub struct Override {
+    pub user_id: Option<String>,
+    pub secret: String,
+    pub error: Option<String>,
+    pub focus: bool,
+}
+
+/// A switch to one of the signed-in person's money hats, waiting for their
+/// PIN to be re-entered.
+pub struct HatSwitch {
+    pub target: Role,
+    pub secret: String,
+    pub error: Option<String>,
+    pub focus: bool,
+}
+
+/// The "add a person" form in Settings. Hats exclude Owner: there is one
+/// owner account, created at setup, and it is never delegated.
+#[derive(Clone, Debug)]
+pub struct StaffDraft {
+    pub name: String,
+    pub hats: Vec<Role>,
+    pub primary: Role,
+    pub error: Option<String>,
+}
+
+impl Default for StaffDraft {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            hats: vec![Role::Front],
+            primary: Role::Front,
+            error: None,
+        }
+    }
+}
+
+/// A freshly generated PIN, waiting to be read off and handed over. Only the
+/// hash is stored, so this is the one moment the digits exist in the clear.
+pub struct NewPin {
+    pub name: String,
+    pub pin: String,
+}
+
+/// A PIN being replaced for one account. Inline under the staff list.
+pub struct ResetPin {
+    pub user_id: String,
+    pub error: Option<String>,
+}
+
+/// Editing one person's hats inline in the staff list.
+#[derive(Clone, Debug)]
+pub struct HatsDraft {
+    pub user_id: String,
+    pub hats: Vec<Role>,
+    pub primary: Role,
+    pub error: Option<String>,
+}
+
+/// The owner changing their own password.
+#[derive(Default)]
+pub struct PasswordDraft {
+    pub password: String,
+    pub confirm: String,
+    pub error: Option<String>,
+}
+
+impl PasswordDraft {
+    pub fn clear(&mut self) {
+        self.password.clear();
+        self.confirm.clear();
+        self.error = None;
+    }
+}
+
 /// A station in the hybrid shell. The rail is the only module navigation;
 /// stations map onto the existing screens so no screen has to be rewritten to
 /// appear in the new frame.
@@ -325,7 +518,23 @@ pub struct State {
     pub theme_dirty: bool,
     pub zoom: f32,
     pub zoom_dirty: bool,
-    pub staff: String,
+    /// Sign-in session and lock-screen state. `None` means locked: the shell
+    /// draws the lock screen and no workspace chrome at all.
+    pub session: Option<Session>,
+    pub users: Vec<crate::db::User>,
+    pub sign_in: SignIn,
+    pub setup: Setup,
+    pub recovery: Option<Recovery>,
+    pub override_request: Option<Override>,
+    pub hat_switch: Option<HatSwitch>,
+    pub elevated_until: Option<std::time::Instant>,
+    pub elevated_by: Option<(String, String, String)>,
+    pub last_activity: std::time::Instant,
+    pub staff_draft: StaffDraft,
+    pub staff_reset: Option<ResetPin>,
+    pub hats_draft: Option<HatsDraft>,
+    pub new_pin: Option<NewPin>,
+    pub owner_password: PasswordDraft,
     pub modules: Vec<ModuleId>,
     pub active: usize,
     pub station: Station,
@@ -464,6 +673,7 @@ impl State {
             }
         };
         let dx_hits = terminology.search_diagnoses("", None).unwrap_or_default();
+        let users = crate::db::staff::users(store.conn());
         let mut state = Self {
             store,
             settings,
@@ -473,7 +683,21 @@ impl State {
             theme_dirty: false,
             zoom,
             zoom_dirty: false,
-            staff: "Mary".to_owned(),
+            session: None,
+            users,
+            sign_in: SignIn::default(),
+            setup: Setup::default(),
+            recovery: None,
+            override_request: None,
+            hat_switch: None,
+            elevated_until: None,
+            elevated_by: None,
+            last_activity: std::time::Instant::now(),
+            staff_draft: StaffDraft::default(),
+            staff_reset: None,
+            hats_draft: None,
+            new_pin: None,
+            owner_password: PasswordDraft::default(),
             modules: ModuleId::front_modules(),
             active: 0,
             station: Station::Lobby,
@@ -574,13 +798,595 @@ impl State {
     }
 
     pub fn role(&self) -> Role {
-        match self.staff.as_str() {
-            "Dr A" => Role::Clinician,
-            "Lab" => Role::Lab,
-            "Pharmacy" => Role::Pharmacy,
-            "Owner" => Role::Owner,
-            _ => Role::Front,
+        self.session.as_ref().map_or(Role::Front, |s| s.hat)
+    }
+
+    /// The signed-in name, or the seeded front-desk default before sign-in
+    /// (tests and the locked screen never write clinical rows).
+    pub fn author_name(&self) -> String {
+        self.session
+            .as_ref()
+            .map_or_else(|| "Mary".to_owned(), |s| s.name.clone())
+    }
+
+    /// The audit snapshot every append-only row carries: person id, name at
+    /// the time, and the hat worn for this action.
+    pub fn author_snapshot(&self) -> (String, String, String) {
+        match &self.session {
+            Some(s) => (s.user_id.clone(), s.name.clone(), s.hat.key().to_owned()),
+            None => (
+                String::new(),
+                "Mary".to_owned(),
+                Role::Front.key().to_owned(),
+            ),
         }
+    }
+
+    /// Whether the workspace is hidden behind the lock screen. Also true
+    /// while the one-time recovery code is on screen.
+    pub fn locked(&self) -> bool {
+        self.session.is_none() || self.setup.code.is_some()
+    }
+
+    /// True until the owner account has a credential (first-run setup).
+    pub fn owner_set_up(&self) -> bool {
+        crate::db::staff::owner(self.store.conn()).is_some_and(|owner| owner.credential.is_some())
+    }
+
+    fn reload_users(&mut self) {
+        self.users = crate::db::staff::users(self.store.conn());
+    }
+
+    /// Lock the clinic now. The pinned patient and the persisted consult
+    /// draft survive (they are in the database); unsaved form drafts and
+    /// anything showing money close.
+    pub fn lock(&mut self) {
+        self.session = None;
+        self.elevated_until = None;
+        self.elevated_by = None;
+        self.override_request = None;
+        self.hat_switch = None;
+        self.selected_encounter = None;
+        self.order_drafts.clear();
+        self.give_drafts.clear();
+        self.show_new = false;
+        self.show_svc_form = false;
+        self.svc_edit_id = None;
+        self.notice = None;
+        self.sign_in = SignIn::default();
+        self.recovery = None;
+        self.staff_reset = None;
+        self.hats_draft = None;
+        self.owner_password.clear();
+    }
+
+    pub fn note_activity(&mut self, active: bool) {
+        if active {
+            self.last_activity = std::time::Instant::now();
+        }
+    }
+
+    pub fn idle_tick(&mut self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        if self.last_activity.elapsed() >= session.hat.idle_timeout() {
+            self.lock();
+        }
+    }
+
+    /// Pick a person on the lock screen, and read their lockout.
+    pub fn choose_user(&mut self, user_id: &str) {
+        self.sign_in.user_id = Some(user_id.to_owned());
+        self.sign_in.secret.clear();
+        self.sign_in.error = None;
+        self.sign_in.locked_until = crate::auth::locked_for(self.store.conn(), user_id)
+            .map(|s| crate::auth::unix_now() + s as i64);
+        self.sign_in.focus = true;
+    }
+
+    fn selected_user(&self) -> Option<crate::db::User> {
+        let id = self.sign_in.user_id.as_deref()?;
+        self.users.iter().find(|user| user.id == id).cloned()
+    }
+
+    pub fn selected_kind(&self) -> Option<crate::auth::CredentialKind> {
+        self.selected_user().map(|user| user.kind)
+    }
+
+    /// Check the secret and open the workspace on the person's primary hat.
+    pub fn sign_in(&mut self) {
+        let Some(user) = self.selected_user() else {
+            return;
+        };
+        let secret = self.sign_in.secret.clone();
+        match crate::auth::attempt(self.store.conn(), &user, &secret) {
+            Ok(()) => {
+                self.session = Some(Session::from_user(&user));
+                self.sign_in = SignIn::default();
+                self.recovery = None;
+                self.last_activity = std::time::Instant::now();
+                self.set_modules_for_role();
+                if let Err(e) = self.refresh() {
+                    self.notice = Some(e.to_string());
+                }
+            }
+            Err(denied) => {
+                self.sign_in.secret.clear();
+                self.sign_in.focus = true;
+                self.sign_in.error = Some(denied.message(&user));
+                self.sign_in.locked_until = crate::auth::locked_for(self.store.conn(), &user.id)
+                    .map(|s| crate::auth::unix_now() + s as i64);
+            }
+        }
+    }
+
+    /// Create the owner credential on a fresh install (the seeded owner row
+    /// takes the name and password) and mint the one-time recovery code.
+    pub fn create_owner(&mut self) {
+        let name = self.setup.name.trim().to_owned();
+        let password = self.setup.password.clone();
+        if name.is_empty() {
+            return self.setup_error("The owner needs a name.");
+        }
+        if let Err(message) = crate::auth::CredentialKind::Password.validate(&password) {
+            return self.setup_error(message);
+        }
+        if password != self.setup.confirm {
+            return self.setup_error("The two passwords do not match.");
+        }
+        let credential = match crate::auth::hash(&password) {
+            Ok(c) => c,
+            Err(_) => return self.setup_error("Could not store that password. Try again."),
+        };
+        let Some(owner) = crate::db::staff::owner(self.store.conn()) else {
+            return self.setup_error("Could not create the owner account.");
+        };
+        if crate::db::staff::setup_owner(self.store.conn(), &owner.id, &name, &credential).is_err()
+        {
+            return self.setup_error("Could not create the owner account.");
+        }
+        let code = crate::auth::new_recovery_code();
+        if self.store_recovery_code(&code).is_err() {
+            return self.setup_error("Could not store the recovery code. Try again.");
+        }
+        self.reload_users();
+        let user = self
+            .users
+            .iter()
+            .find(|u| u.id == owner.id)
+            .cloned()
+            .unwrap_or(owner);
+        self.session = Some(Session::from_user(&user));
+        self.setup.password.clear();
+        self.setup.confirm.clear();
+        self.setup.error = None;
+        self.setup.code = Some(code);
+        self.last_activity = std::time::Instant::now();
+        self.set_modules_for_role();
+    }
+
+    /// The operator has written the code down; the workspace can appear.
+    pub fn acknowledge_code(&mut self) {
+        self.setup = Setup::default();
+        self.notice = Some("Clinic ready. Add your staff in Settings.".to_owned());
+    }
+
+    fn store_recovery_code(&self, code: &str) -> anyhow::Result<()> {
+        let credential = crate::auth::hash(&crate::auth::normalise_code(code))?;
+        crate::db::sync::set_meta(self.store.conn(), crate::auth::RECOVERY_KEY, &credential)
+    }
+
+    pub fn start_recovery(&mut self) {
+        self.sign_in.error = None;
+        self.recovery = Some(Recovery::default());
+    }
+
+    /// Trade the one-time code for a new owner password, then rotate it.
+    pub fn recover(&mut self) {
+        let Some(draft) = self.recovery.as_ref() else {
+            return;
+        };
+        let code = crate::auth::normalise_code(&draft.code);
+        let password = draft.password.clone();
+        let confirm = draft.confirm.clone();
+        let Some(stored) = crate::db::sync::meta(self.store.conn(), crate::auth::RECOVERY_KEY)
+        else {
+            return self.recovery_error("This clinic has no recovery code. Use the password.");
+        };
+        if !crate::auth::verify(&code, &stored) {
+            return self.recovery_error("That recovery code is not right.");
+        }
+        if let Err(message) = crate::auth::CredentialKind::Password.validate(&password) {
+            return self.recovery_error(message);
+        }
+        if password != confirm {
+            return self.recovery_error("The two passwords do not match.");
+        }
+        let Some(owner) = crate::db::staff::owner(self.store.conn()) else {
+            return self.recovery_error("There is no owner account on this clinic.");
+        };
+        let credential = match crate::auth::hash(&password) {
+            Ok(c) => c,
+            Err(_) => return self.recovery_error("Could not store that password. Try again."),
+        };
+        if crate::db::staff::set_user_credential(self.store.conn(), &owner.id, &credential).is_err()
+        {
+            return self.recovery_error("Could not store that password. Try again.");
+        }
+        crate::db::staff::clear_attempts(self.store.conn(), &owner.id);
+        let new_code = crate::auth::new_recovery_code();
+        if self.store_recovery_code(&new_code).is_err() {
+            return self.recovery_error("The password changed, but the code did not.");
+        }
+        self.reload_users();
+        if let Some(draft) = self.recovery.as_mut() {
+            draft.code.clear();
+            draft.password.clear();
+            draft.confirm.clear();
+            draft.error = None;
+            draft.new_code = Some(new_code);
+        }
+    }
+
+    pub fn finish_recovery(&mut self) {
+        self.recovery = None;
+        self.sign_in = SignIn::default();
+        self.sign_in.focus = true;
+    }
+
+    /// Put on another of this person's hats. Money hats ask for the PIN
+    /// again; clinical hats are one tap. Unsaved form drafts close either
+    /// way; the pinned patient stays.
+    pub fn switch_hat(&mut self, target: Role) {
+        if target == self.role() {
+            return;
+        }
+        if target.is_money() {
+            self.hat_switch = Some(HatSwitch {
+                target,
+                secret: String::new(),
+                error: None,
+                focus: true,
+            });
+        } else {
+            self.apply_hat_switch(target);
+        }
+    }
+
+    pub fn approve_hat_switch(&mut self) {
+        let Some(request) = self.hat_switch.as_ref() else {
+            return;
+        };
+        let target = request.target;
+        let secret = request.secret.clone();
+        let Some(session) = self.session.clone() else {
+            self.hat_switch = None;
+            return;
+        };
+        let Some(user) = self.users.iter().find(|u| u.id == session.user_id).cloned() else {
+            self.hat_switch = None;
+            return;
+        };
+        match crate::auth::attempt(self.store.conn(), &user, &secret) {
+            Ok(()) => {
+                self.hat_switch = None;
+                self.apply_hat_switch(target);
+            }
+            Err(denied) => {
+                if let Some(request) = self.hat_switch.as_mut() {
+                    request.secret.clear();
+                    request.error = Some(denied.message(&user));
+                    request.focus = true;
+                }
+            }
+        }
+    }
+
+    fn apply_hat_switch(&mut self, target: Role) {
+        if let Some(session) = &mut self.session {
+            session.hat = target;
+        }
+        self.order_drafts.clear();
+        self.give_drafts.clear();
+        self.show_new = false;
+        self.show_svc_form = false;
+        self.svc_edit_id = None;
+        self.last_activity = std::time::Instant::now();
+        self.set_modules_for_role();
+        if let Err(e) = self.refresh() {
+            self.notice = Some(e.to_string());
+        }
+    }
+
+    /// Whether a fee may be waived now: wearing the Owner hat, or approved
+    /// by the owner within the last minute.
+    pub fn permits_waive(&self) -> bool {
+        if self.role() == Role::Owner {
+            return true;
+        }
+        self.elevated_until
+            .is_some_and(|until| until > std::time::Instant::now())
+    }
+
+    pub fn ask_override(&mut self) {
+        self.notice = None;
+        self.override_request = Some(Override {
+            user_id: None,
+            secret: String::new(),
+            error: None,
+            focus: true,
+        });
+    }
+
+    /// Check the owner's secret, open the one-minute window and waive.
+    pub fn approve_override(&mut self) {
+        let Some(request) = self.override_request.as_ref() else {
+            return;
+        };
+        let user_id = request.user_id.clone();
+        let secret = request.secret.clone();
+        let Some(user) = user_id.and_then(|id| self.users.iter().find(|u| u.id == id).cloned())
+        else {
+            return self.override_error("Choose who is approving.");
+        };
+        if !user.hats.contains(&Role::Owner) {
+            return self.override_error(format!("{} cannot waive a fee.", user.name));
+        }
+        match crate::auth::attempt(self.store.conn(), &user, &secret) {
+            Ok(()) => {
+                let approver = (
+                    user.id.clone(),
+                    user.name.clone(),
+                    Role::Owner.key().to_owned(),
+                );
+                self.elevated_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+                self.elevated_by = Some(approver.clone());
+                self.override_request = None;
+                self.last_activity = std::time::Instant::now();
+                self.notice = Some(format!("{} approved waiving (one minute).", approver.1));
+                if let Err(e) = self.do_waive(&approver) {
+                    self.notice = Some(e.to_string());
+                }
+            }
+            Err(denied) => self.override_error(denied.message(&user)),
+        }
+    }
+
+    fn do_waive(&mut self, approver: &(String, String, String)) -> Result<()> {
+        for id in self.selected.clone() {
+            db::waive_line(
+                self.store.conn(),
+                &id,
+                &approver.1,
+                &approver.0,
+                &approver.2,
+                "owner waived",
+            )?;
+        }
+        self.selected.clear();
+        self.refresh()?;
+        self.notice = Some("Fee waived and recorded".to_owned());
+        Ok(())
+    }
+
+    /// Add a person with their hats. The PIN is generated, not typed, and
+    /// shown once (POS rule: an invented PIN is a birthday or 123456).
+    pub fn add_staff(&mut self) {
+        let name = self.staff_draft.name.trim().to_owned();
+        let hats = self.staff_draft.hats.clone();
+        let primary = self.staff_draft.primary;
+        if name.is_empty() {
+            return self.staff_error("A person needs a name.");
+        }
+        if hats.is_empty() {
+            return self.staff_error("Give the person at least one hat.");
+        }
+        if hats.contains(&Role::Owner) {
+            return self.staff_error("There is one owner account, created at setup.");
+        }
+        if self
+            .users
+            .iter()
+            .any(|u| u.name.eq_ignore_ascii_case(&name))
+        {
+            return self.staff_error("Someone with that name already works here.");
+        }
+        let pin = crate::auth::generate_pin();
+        let credential = match crate::auth::hash(&pin) {
+            Ok(c) => c,
+            Err(_) => return self.staff_error("Could not store that PIN. Try again."),
+        };
+        match crate::db::staff::insert_user(
+            self.store.conn(),
+            &name,
+            &hats,
+            primary,
+            Role::Front.credential_kind(),
+            &credential,
+        ) {
+            Ok(_) => {
+                self.reload_users();
+                self.staff_draft = StaffDraft::default();
+                self.new_pin = Some(NewPin { name, pin });
+            }
+            Err(_) => self.staff_error("Could not add that person."),
+        }
+    }
+
+    pub fn set_staff_active(&mut self, id: &str, active: bool) {
+        match crate::db::staff::set_user_active(self.store.conn(), id, active) {
+            Ok(()) => {
+                self.reload_users();
+                if !active && self.session.as_ref().is_some_and(|s| s.user_id == id) {
+                    self.lock();
+                }
+            }
+            Err(e) => self.notice = Some(format!("Could not change that account: {e}")),
+        }
+    }
+
+    pub fn start_reset_pin(&mut self, id: &str) {
+        self.staff_reset = Some(ResetPin {
+            user_id: id.to_owned(),
+            error: None,
+        });
+    }
+
+    /// Replace one account's PIN with a fresh generated one, shown once.
+    pub fn reset_pin(&mut self) {
+        let Some(draft) = self.staff_reset.as_ref() else {
+            return;
+        };
+        let id = draft.user_id.clone();
+        let name = self
+            .users
+            .iter()
+            .find(|u| u.id == id)
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| "the person".to_owned());
+        let pin = crate::auth::generate_pin();
+        let credential = match crate::auth::hash(&pin) {
+            Ok(c) => c,
+            Err(_) => return self.reset_error("Could not store that PIN. Try again."),
+        };
+        match crate::db::staff::set_user_credential(self.store.conn(), &id, &credential) {
+            Ok(()) => {
+                crate::db::staff::clear_attempts(self.store.conn(), &id);
+                self.staff_reset = None;
+                self.reload_users();
+                self.new_pin = Some(NewPin { name, pin });
+            }
+            Err(_) => self.reset_error("Could not store that PIN. Try again."),
+        }
+    }
+
+    /// Open the hats editor under one account. The owner account has no
+    /// editor: its one hat is the account.
+    pub fn start_edit_hats(&mut self, id: &str) {
+        let Some(user) = self.users.iter().find(|u| u.id == id).cloned() else {
+            return;
+        };
+        self.hats_draft = Some(HatsDraft {
+            user_id: id.to_owned(),
+            hats: user.hats.clone(),
+            primary: user.role,
+            error: None,
+        });
+    }
+
+    pub fn save_hats(&mut self) {
+        let Some(draft) = self.hats_draft.clone() else {
+            return;
+        };
+        if draft.hats.is_empty() {
+            return self.hats_error("A person needs at least one hat.");
+        }
+        if draft.hats.contains(&Role::Owner) {
+            return self.hats_error("There is one owner account, created at setup.");
+        }
+        match crate::db::staff::set_user_hats(
+            self.store.conn(),
+            &draft.user_id,
+            &draft.hats,
+            draft.primary,
+        ) {
+            Ok(()) => {
+                self.hats_draft = None;
+                self.reload_users();
+                // If the edited person is signed in, their available hats
+                // change now; a hat they no longer hold cannot stay on.
+                let edited = draft.user_id.clone();
+                if let Some(session) = &mut self.session {
+                    if session.user_id == edited {
+                        session.hats = draft.hats.clone();
+                        if !draft.hats.contains(&session.hat) {
+                            session.hat = draft.primary;
+                        }
+                    }
+                }
+                self.set_modules_for_role();
+            }
+            Err(_) => self.hats_error("Could not save those hats."),
+        }
+    }
+
+    /// The owner changing their own password. No current-password field:
+    /// reaching Settings already means being signed in.
+    pub fn change_owner_password(&mut self) {
+        let password = self.owner_password.password.clone();
+        if let Err(message) = crate::auth::CredentialKind::Password.validate(&password) {
+            return self.owner_password_error(message);
+        }
+        if password != self.owner_password.confirm {
+            return self.owner_password_error("The two passwords do not match.");
+        }
+        let Some(owner) = crate::db::staff::owner(self.store.conn()) else {
+            return self.owner_password_error("There is no owner account on this clinic.");
+        };
+        let credential = match crate::auth::hash(&password) {
+            Ok(c) => c,
+            Err(_) => {
+                return self.owner_password_error("Could not store that password. Try again.");
+            }
+        };
+        match crate::db::staff::set_user_credential(self.store.conn(), &owner.id, &credential) {
+            Ok(()) => {
+                self.reload_users();
+                self.owner_password.clear();
+                self.notice = Some("Owner password changed.".to_owned());
+            }
+            Err(_) => self.owner_password_error("Could not store that password. Try again."),
+        }
+    }
+
+    fn setup_error(&mut self, message: &str) {
+        self.setup.error = Some(message.to_owned());
+    }
+
+    fn recovery_error(&mut self, message: &str) {
+        if let Some(draft) = self.recovery.as_mut() {
+            draft.error = Some(message.to_owned());
+        }
+    }
+
+    fn override_error(&mut self, message: impl Into<String>) {
+        if let Some(request) = self.override_request.as_mut() {
+            request.error = Some(message.into());
+        }
+    }
+
+    fn staff_error(&mut self, message: &str) {
+        self.staff_draft.error = Some(message.to_owned());
+    }
+
+    fn reset_error(&mut self, message: &str) {
+        if let Some(draft) = self.staff_reset.as_mut() {
+            draft.error = Some(message.to_owned());
+        }
+    }
+
+    fn hats_error(&mut self, message: &str) {
+        if let Some(draft) = self.hats_draft.as_mut() {
+            draft.error = Some(message.to_owned());
+        }
+    }
+
+    fn owner_password_error(&mut self, message: &str) {
+        self.owner_password.error = Some(message.to_owned());
+    }
+
+    /// Test helper: wear a hat directly, no sign-in dance.
+    #[cfg(test)]
+    pub fn act_as(&mut self, name: &str, hat: Role) {
+        self.session = Some(Session {
+            user_id: format!("test-{name}"),
+            name: name.to_owned(),
+            hat,
+            hats: vec![hat],
+        });
+        self.set_modules_for_role();
     }
 
     /// Whether this role ever sees money. Doctor, Lab and Pharmacy screens
@@ -865,7 +1671,7 @@ impl State {
                 } else {
                     ""
                 },
-                &self.staff,
+                &self.author_name(),
             )?;
         }
         if let Ok(value) = sys.parse::<f64>() {
@@ -884,7 +1690,7 @@ impl State {
                 } else {
                     ""
                 },
-                &self.staff,
+                &self.author_name(),
             )?;
         }
         if let Ok(value) = dia.parse::<f64>() {
@@ -903,7 +1709,7 @@ impl State {
                 } else {
                     ""
                 },
-                &self.staff,
+                &self.author_name(),
             )?;
         }
         if let Ok(value) = pulse.parse::<f64>() {
@@ -918,7 +1724,7 @@ impl State {
                 &pulse,
                 "bpm",
                 "",
-                &self.staff,
+                &self.author_name(),
             )?;
         }
         db::add_vitals(
@@ -927,7 +1733,7 @@ impl State {
             &format!("{sys}/{dia}"),
             &pulse,
             &temp,
-            &self.staff,
+            &self.author_name(),
         )?;
         self.clear_triage_draft();
         self.refresh()?;
@@ -1042,19 +1848,20 @@ impl State {
     }
 
     pub fn check_in(&mut self, patient_id: &str, reason: &str) -> Result<()> {
-        let visit = db::create_visit(self.store.conn(), patient_id, reason, &self.staff)?;
+        let visit = db::create_visit(self.store.conn(), patient_id, reason, &self.author_name())?;
         db::fhir::ensure_encounter(self.store.conn(), &visit.id)?;
         if reason == "doctor" {
             if let Some(service) = self.services.iter().find(|s| s.id == "svc-consult") {
+                let prescriber = if self.role() == Role::Clinician {
+                    self.author_name()
+                } else {
+                    String::new()
+                };
                 db::add_line_full(
                     self.store.conn(),
                     &visit.id,
                     service,
-                    if self.role() == Role::Clinician {
-                        &self.staff
-                    } else {
-                        ""
-                    },
+                    &prescriber,
                     "",
                     "",
                     "",
@@ -1141,7 +1948,7 @@ impl State {
             &dx.code,
             &dx.title,
             &dx.title,
-            &self.staff,
+            &self.author_name(),
         ) else {
             self.notice = Some("Could not save diagnosis.".to_owned());
             return;
@@ -1158,7 +1965,7 @@ impl State {
                     conn,
                     &visit_id,
                     svc,
-                    &self.staff,
+                    &self.author_name(),
                     "consult",
                     "",
                     "",
@@ -1384,7 +2191,8 @@ impl State {
                 return Ok(());
             }
         }
-        let author = self.staff.clone();
+        let author = self.author_name();
+        let (author_id, _, author_hat) = self.author_snapshot();
         let conn = self.store.conn();
 
         if !self.complaint.trim().is_empty() {
@@ -1392,19 +2200,32 @@ impl State {
                 conn,
                 &encounter.visit_id,
                 &author,
+                &author_id,
+                &author_hat,
                 "complaint",
                 &self.complaint,
                 true,
             )?;
         }
         if !self.plan.trim().is_empty() {
-            db::add_note(conn, &encounter.visit_id, &author, "plan", &self.plan, true)?;
+            db::add_note(
+                conn,
+                &encounter.visit_id,
+                &author,
+                &author_id,
+                &author_hat,
+                "plan",
+                &self.plan,
+                true,
+            )?;
         }
         if !self.symptom_chips.is_empty() {
             db::add_note(
                 conn,
                 &encounter.visit_id,
                 &author,
+                &author_id,
+                &author_hat,
                 "symptoms",
                 &self.symptom_chips.join(", "),
                 true,
@@ -1636,9 +2457,9 @@ impl State {
             &value,
             &unit,
             &flag,
-            &self.staff,
+            &self.author_name(),
         )?;
-        db::mark_delivered(self.store.conn(), &line.id, &self.staff)?;
+        db::mark_delivered(self.store.conn(), &line.id, &self.author_name())?;
         // Filing a result no longer forces the encounter back to the doctor:
         // the doctor's queue derives from unfinished notes and pending
         // results, so the result simply appears there when it is ready.
@@ -1703,7 +2524,7 @@ impl State {
             orders: self.order_drafts.clone(),
             committed: all_committed.clone(),
         });
-        let author = self.staff.clone();
+        let author = self.author_name();
         let conn = self.store.conn();
         for order in &labs {
             let Some(service) = self
@@ -1884,20 +2705,28 @@ impl State {
         } else {
             quantity
         };
-        let still_left = db::record_drug_given(self.store.conn(), &line.id, quantity, &self.staff)?;
+        let (by_id, by_name, by_hat) = self.author_snapshot();
+        let still_left = db::record_drug_given(
+            self.store.conn(),
+            &line.id,
+            quantity,
+            &by_name,
+            &by_id,
+            &by_hat,
+        )?;
         self.give_drafts.remove(&line.id);
         self.refresh()?;
         if still_left > 0 {
             self.notice = Some(format!("Part given · {still_left} left"));
         } else if line.quantity_prescribed > 0 {
-            db::mark_delivered(self.store.conn(), &line.id, &self.staff)?;
+            db::mark_delivered(self.store.conn(), &line.id, &self.author_name())?;
             self.refresh()?;
             self.notice = Some(format!("Given · {}", line.name));
             self.maybe_complete_visit()?;
         } else {
             // A legacy drug line has no quantity snapshot, so one give closes
             // it. It must close the visit like any other delivered line.
-            db::mark_delivered(self.store.conn(), &line.id, &self.staff)?;
+            db::mark_delivered(self.store.conn(), &line.id, &self.author_name())?;
             self.refresh()?;
             self.notice = Some(format!("Given · {}", line.name));
             self.maybe_complete_visit()?;
@@ -1958,12 +2787,15 @@ impl State {
         }
         let method = self.method.clone();
         let selected = self.selected.clone();
+        let (received_by_id, received_by, received_by_hat) = self.author_snapshot();
         db::add_payment(
             self.store.conn(),
             &visit_id,
             &selected,
             &method,
-            &self.staff,
+            &received_by,
+            &received_by_id,
+            &received_by_hat,
             tendered,
         )?;
         self.tender.clear();
@@ -1984,7 +2816,15 @@ impl State {
             .filter(|line| line.needs_payment())
             .map(|line| line.id.clone())
             .collect();
-        db::mark_on_account(self.store.conn(), &visit_id, &ids, &self.staff)?;
+        let (by_id, by_name, by_hat) = self.author_snapshot();
+        db::mark_on_account(
+            self.store.conn(),
+            &visit_id,
+            &ids,
+            &by_name,
+            &by_id,
+            &by_hat,
+        )?;
         self.selected.clear();
         self.handover_block = false;
         self.refresh()?;
@@ -2006,16 +2846,18 @@ impl State {
     }
 
     pub fn waive_selected(&mut self) -> Result<()> {
-        if self.role() != Role::Owner {
-            self.notice = Some("Owner approval needed".to_owned());
-            return Ok(());
+        if self.role() == Role::Owner {
+            let approver = self.author_snapshot();
+            return self.do_waive(&approver);
         }
-        for id in self.selected.clone() {
-            db::waive_line(self.store.conn(), &id, &self.staff, "owner waived")?;
+        if self.permits_waive() {
+            let approver = self
+                .elevated_by
+                .clone()
+                .unwrap_or_else(|| self.author_snapshot());
+            return self.do_waive(&approver);
         }
-        self.selected.clear();
-        self.refresh()?;
-        self.notice = Some("Fee waived and recorded".to_owned());
+        self.ask_override();
         Ok(())
     }
 
@@ -2069,7 +2911,7 @@ impl State {
 
     #[cfg(test)]
     pub fn deliver(&mut self, line_id: &str) -> Result<()> {
-        db::mark_delivered(self.store.conn(), line_id, &self.staff)?;
+        db::mark_delivered(self.store.conn(), line_id, &self.author_name())?;
         self.refresh()?;
         let all_done =
             !self.lines.is_empty() && self.lines.iter().all(|l| l.delivered_at.is_some());
@@ -2099,7 +2941,7 @@ impl State {
             .map(|line| line.id.clone())
             .collect();
         for id in ids {
-            db::mark_delivered(self.store.conn(), &id, &self.staff)?;
+            db::mark_delivered(self.store.conn(), &id, &self.author_name())?;
         }
         self.refresh()?;
         let all_done =
@@ -2562,7 +3404,7 @@ mod tests {
         assert!(state.stations().contains(&state.station));
 
         // Clinician: sign a note with one test and one medicine.
-        state.staff = "Dr A".to_owned();
+        state.act_as("Dr A", Role::Clinician);
         state.set_modules_for_role();
         assert_eq!(state.station, Station::Doctor);
         state.complaint = "Fever and cough".to_owned();
@@ -2573,7 +3415,7 @@ mod tests {
         assert_eq!(state.pharmacy_queue().len(), 1);
 
         // Counter: both collect-before items are paid in one taking.
-        state.staff = "Mary".to_owned();
+        state.act_as("Mary", Role::Front);
         state.set_modules_for_role();
         state.open_station(Station::Counter);
         state.serve_next().expect("serve at counter");
@@ -2601,7 +3443,7 @@ mod tests {
         );
 
         // Lab: take the sample and file the result.
-        state.staff = "Lab".to_owned();
+        state.act_as("Lab", Role::Lab);
         state.set_modules_for_role();
         assert_eq!(state.station, Station::Lab);
         state.serve_next().expect("serve in lab");
@@ -2618,7 +3460,7 @@ mod tests {
         assert_ne!(still.status, "completed", "pharmacy item is still out");
 
         // Pharmacy: give the medicine, which closes the last open line.
-        state.staff = "Pharmacy".to_owned();
+        state.act_as("Pharmacy", Role::Pharmacy);
         state.set_modules_for_role();
         assert_eq!(state.station, Station::Pharmacy);
         state.serve_next().expect("serve in pharmacy");
@@ -2686,7 +3528,7 @@ mod tests {
         state.hold_for_result().expect("hold");
         file_lab_result(&mut state, &visit_id, "Negative", "");
 
-        state.staff = "Dr A".to_owned();
+        state.act_as("Dr A", Role::Clinician);
         state.set_modules_for_role();
         assert_eq!(state.station, Station::Doctor);
         assert_eq!(state.complaint, "Fever for three days");
@@ -2699,14 +3541,14 @@ mod tests {
         store.migrate(MIGRATIONS).expect("migrate");
         let mut state =
             State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
-        for (staff, station) in [
-            ("Dr A", Station::Doctor),
-            ("Lab", Station::Lab),
-            ("Pharmacy", Station::Pharmacy),
-            ("Mary", Station::Lobby),
-            ("Owner", Station::Lobby),
+        for (staff, hat, station) in [
+            ("Dr A", Role::Clinician, Station::Doctor),
+            ("Lab", Role::Lab, Station::Lab),
+            ("Pharmacy", Role::Pharmacy, Station::Pharmacy),
+            ("Mary", Role::Front, Station::Lobby),
+            ("Owner", Role::Owner, Station::Lobby),
         ] {
-            state.staff = staff.to_owned();
+            state.act_as(staff, hat);
             state.set_modules_for_role();
             assert_eq!(
                 state.station, station,
@@ -2714,6 +3556,64 @@ mod tests {
             );
             assert!(state.stations().contains(&state.station));
         }
+    }
+
+    #[test]
+    fn owner_setup_sign_in_and_money_hat_switch_use_the_real_pin_paths() {
+        let mut store = Store::open_in_memory().expect("store");
+        store.migrate(MIGRATIONS).expect("migrate");
+        let mut state =
+            State::new(store, Settings::default(), PathBuf::from(":memory:")).expect("state");
+        assert!(state.locked());
+        assert!(!state.owner_set_up());
+
+        state.setup.name = "Amina".to_owned();
+        state.setup.password = "correct horse battery".to_owned();
+        state.setup.confirm = "correct horse battery".to_owned();
+        state.create_owner();
+        assert!(state.owner_set_up());
+        assert!(state.locked(), "the recovery code hides the workspace");
+        state.acknowledge_code();
+        assert!(!state.locked());
+        assert_eq!(state.role(), Role::Owner);
+
+        // A multi-hat doctor: one PIN, primary Clinician, Front held too.
+        let pin_hash = crate::auth::hash("482913").expect("hash");
+        let doctor = crate::db::staff::insert_user(
+            state.store.conn(),
+            "Dr Multi",
+            &[Role::Clinician, Role::Front, Role::Lab],
+            Role::Clinician,
+            crate::auth::CredentialKind::Pin,
+            &pin_hash,
+        )
+        .expect("insert doctor");
+        state.reload_users();
+
+        state.lock();
+        assert!(state.session.is_none());
+        state.choose_user(&doctor.id);
+        state.sign_in.secret = "000000".to_owned();
+        state.sign_in();
+        assert!(state.session.is_none(), "wrong PIN must not sign in");
+        state.choose_user(&doctor.id);
+        state.sign_in.secret = "482913".to_owned();
+        state.sign_in();
+        let session = state.session.clone().expect("signed in");
+        assert_eq!(session.hat, Role::Clinician);
+        assert_eq!(session.hats.len(), 3);
+        assert_eq!(state.station, Station::Doctor);
+
+        // Clinical hats are one tap; the money hat asks for the PIN again.
+        state.switch_hat(Role::Lab);
+        assert_eq!(state.role(), Role::Lab);
+        state.switch_hat(Role::Front);
+        assert_eq!(state.role(), Role::Lab, "money hat must wait for the PIN");
+        assert!(state.hat_switch.is_some());
+        state.hat_switch.as_mut().expect("prompt").secret = "482913".to_owned();
+        state.approve_hat_switch();
+        assert_eq!(state.role(), Role::Front);
+        assert!(state.sees_money());
     }
 
     #[test]
@@ -2936,7 +3836,7 @@ mod tests {
     #[test]
     fn opening_the_doctor_station_restores_the_note_and_cannot_rehold_the_lab() {
         let (mut state, _patient, visit_id) = doctor_with_patient();
-        state.staff = "Dr A".to_owned();
+        state.act_as("Dr A", Role::Clinician);
         state.set_modules_for_role();
         state.complaint = "Fever for three days".to_owned();
         state.add_order("svc-malaria").expect("lab");

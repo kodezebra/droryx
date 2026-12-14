@@ -1,12 +1,13 @@
 pub mod fhir;
 pub mod schema;
+pub mod staff;
 pub mod sync;
 pub mod terminology;
 pub mod types;
 
 pub use schema::{APPLICATION_ID, MIGRATIONS};
 pub use sync::{SyncPeer, apply_rows, pull_page, save_sync_cursor, sync_peers};
-pub use types::{Line, Note, Patient, Service, Visit};
+pub use types::{Line, Note, Patient, Service, User, Visit};
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -429,7 +430,14 @@ pub fn link_line_diagnosis(
 /// tracked stock by the same amount, and mark the medication request given.
 /// One transaction, so the counts can never disagree. Returns the quantity
 /// still left to give after this give.
-pub fn record_drug_given(conn: &Connection, line_id: &str, quantity: i64, by: &str) -> Result<i64> {
+pub fn record_drug_given(
+    conn: &Connection,
+    line_id: &str,
+    quantity: i64,
+    by: &str,
+    by_id: &str,
+    by_hat: &str,
+) -> Result<i64> {
     if quantity <= 0 {
         return Err(anyhow::anyhow!("quantity must be positive"));
     }
@@ -444,9 +452,9 @@ pub fn record_drug_given(conn: &Connection, line_id: &str, quantity: i64, by: &s
             .ok_or_else(|| anyhow::anyhow!("line not found"))?;
         let given = quantity;
         conn.execute(
-            "INSERT INTO dispenses (id, line_id, service_id, quantity, given_by, given_at)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![new_id(), line_id, service_id, given, by, now()],
+            "INSERT INTO dispenses (id, line_id, service_id, quantity, given_by, given_at, given_by_id, given_by_hat)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![new_id(), line_id, service_id, given, by, now(), by_id, by_hat],
         )?;
         conn.execute(
             "UPDATE visit_lines SET quantity_given = quantity_given + ?2, delivered_by = ?3
@@ -564,10 +572,17 @@ pub fn mark_delivered(conn: &Connection, line_id: &str, by: &str) -> Result<()> 
     Ok(())
 }
 
-pub fn waive_line(conn: &Connection, line_id: &str, by: &str, reason: &str) -> Result<()> {
+pub fn waive_line(
+    conn: &Connection,
+    line_id: &str,
+    by: &str,
+    by_id: &str,
+    by_hat: &str,
+    reason: &str,
+) -> Result<()> {
     conn.execute(
-        "UPDATE visit_lines SET waived_by = ?2, waived_reason = ?3 WHERE id = ?1",
-        params![line_id, by, reason],
+        "UPDATE visit_lines SET waived_by = ?2, waived_reason = ?3, waived_by_id = ?4, waived_by_hat = ?5 WHERE id = ?1",
+        params![line_id, by, reason, by_id, by_hat],
     )?;
     Ok(())
 }
@@ -589,12 +604,15 @@ pub(crate) fn tx<T>(conn: &Connection, work: impl FnOnce(&Connection) -> Result<
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn add_payment(
     conn: &Connection,
     visit_id: &str,
     line_ids: &[String],
     method: &str,
     received_by: &str,
+    received_by_id: &str,
+    received_by_hat: &str,
     tendered_minor: i64,
 ) -> Result<()> {
     if line_ids.is_empty() || tendered_minor <= 0 {
@@ -603,8 +621,16 @@ pub fn add_payment(
     tx(conn, |conn| {
         let payment_id = new_id();
         conn.execute(
-            "INSERT INTO payments (id, visit_id, method, received_at, received_by) VALUES (?1,?2,?3,?4,?5)",
-            params![payment_id, visit_id, method, now(), received_by],
+            "INSERT INTO payments (id, visit_id, method, received_at, received_by, received_by_id, received_by_hat) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                payment_id,
+                visit_id,
+                method,
+                now(),
+                received_by,
+                received_by_id,
+                received_by_hat
+            ],
         )?;
         let mut left = tendered_minor;
         for line_id in line_ids {
@@ -641,6 +667,8 @@ pub fn mark_on_account(
     visit_id: &str,
     line_ids: &[String],
     by: &str,
+    by_id: &str,
+    by_hat: &str,
 ) -> Result<()> {
     if line_ids.is_empty() {
         return Ok(());
@@ -648,9 +676,9 @@ pub fn mark_on_account(
     tx(conn, |conn| {
         let id = new_id();
         conn.execute(
-            "INSERT INTO payments (id, visit_id, method, received_at, received_by, note)
-             VALUES (?1,?2,'on_account',?3,?4,'treat now, pay later')",
-            params![id, visit_id, now(), by],
+            "INSERT INTO payments (id, visit_id, method, received_at, received_by, note, received_by_id, received_by_hat)
+             VALUES (?1,?2,'on_account',?3,?4,'treat now, pay later',?5,?6)",
+            params![id, visit_id, now(), by, by_id, by_hat],
         )?;
         for line_id in line_ids {
             conn.execute(
@@ -699,17 +727,20 @@ pub fn reverse_last_payment(conn: &Connection, visit_id: &str) -> Result<bool> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn add_note(
     conn: &Connection,
     visit_id: &str,
     author: &str,
+    author_id: &str,
+    author_hat: &str,
     section: &str,
     body: &str,
     signed: bool,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO encounter_notes (id, visit_id, author, section, body, created_at, signed)
-         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        "INSERT INTO encounter_notes (id, visit_id, author, section, body, created_at, signed, author_id, author_hat)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             new_id(),
             visit_id,
@@ -717,7 +748,9 @@ pub fn add_note(
             section,
             body.trim(),
             now(),
-            signed
+            signed,
+            author_id,
+            author_hat
         ],
     )?;
     Ok(())
@@ -832,6 +865,8 @@ mod tests {
             std::slice::from_ref(&line.id),
             "cash",
             "Mary",
+            "staff-test",
+            "front",
             1_000,
         )
         .expect("part payment");
@@ -846,6 +881,8 @@ mod tests {
             std::slice::from_ref(&line.id),
             "cash",
             "Mary",
+            "staff-test",
+            "front",
             1_000,
         )
         .expect("rest");
@@ -895,7 +932,17 @@ mod tests {
             .map(|l| l.id)
             .collect();
 
-        add_payment(conn, &visit_id, &[ids[1].clone()], "cash", "Mary", 3_500).expect("drug first");
+        add_payment(
+            conn,
+            &visit_id,
+            &[ids[1].clone()],
+            "cash",
+            "Mary",
+            "staff-test",
+            "front",
+            3_500,
+        )
+        .expect("drug first");
         let got = lines(conn, &visit_id).expect("lines");
         assert_eq!(got[0].status(), "To pay");
         assert_eq!(got[1].status(), "Paid ✓");
@@ -906,6 +953,8 @@ mod tests {
             &[ids[0].clone()],
             "mobile_money",
             "Mary",
+            "staff-test",
+            "front",
             2_000,
         )
         .expect("lab later");
@@ -922,7 +971,7 @@ mod tests {
         let lab = service(&store, "svc-malaria");
         add_line(conn, &visit_id, &lab, "", "").expect("line");
         let id = lines(conn, &visit_id).expect("lines")[0].id.clone();
-        mark_on_account(conn, &visit_id, &[id], "Mary").expect("on account");
+        mark_on_account(conn, &visit_id, &[id], "Mary", "staff-test", "front").expect("on account");
         assert_eq!(
             lines(conn, &visit_id).expect("lines")[0].status(),
             "On account"

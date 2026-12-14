@@ -25,6 +25,10 @@ money = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028
 printing = { git = "https://github.com/kodezebra/zedko-shared", rev = "c5697ea5c028f1f50fa104892a8633b70fc33f49" }
 
 anyhow = "1.0.104"
+# Password hashing for staff credentials (POS pins): Argon2id at the OWASP
+# parameters; the PHC string is what the database stores.
+argon2 = "0.5.3"
+getrandom = "0.3.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 rusqlite = { version = "0.32.1", features = ["bundled"] }

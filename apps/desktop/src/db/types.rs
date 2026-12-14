@@ -119,6 +119,20 @@ impl Service {
     }
 }
 
+/// One staff account. `role` is the primary hat (mirrored in `staff.role`);
+/// `hats` lists every hat the person holds, primary first. `credential` is an
+/// Argon2id PHC string, or `None` until the owner gives this person a PIN.
+#[derive(Clone, Debug)]
+pub struct User {
+    pub id: String,
+    pub name: String,
+    pub role: crate::state::Role,
+    pub hats: Vec<crate::state::Role>,
+    pub credential: Option<String>,
+    pub kind: crate::auth::CredentialKind,
+    pub active: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Note {
     pub section: String,
