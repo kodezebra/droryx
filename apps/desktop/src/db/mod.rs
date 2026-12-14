@@ -6,7 +6,10 @@ pub mod terminology;
 pub mod types;
 
 pub use schema::{APPLICATION_ID, MIGRATIONS};
-pub use sync::{SyncPeer, apply_rows, pull_page, save_sync_cursor, sync_peers};
+pub use sync::{
+    SyncPeer, add_or_update_peer, apply_rows, pull_page, save_sync_cursor, sync_peers,
+    update_peer_endpoint,
+};
 pub use types::{Line, Note, Patient, Service, User, Visit};
 
 use anyhow::Result;

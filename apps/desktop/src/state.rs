@@ -649,6 +649,12 @@ pub struct State {
     pub sync_listener_key: Option<(bool, String, u16, String)>,
     pub sync_peers: Vec<crate::db::SyncPeer>,
     pub sync_peer_draft: crate::sync::PeerDraft,
+    /// A pairing handshake is with the worker (it holds the network thread).
+    pub sync_pairing: bool,
+    /// The manual address+code fallback, collapsed until asked for.
+    pub sync_show_manual: bool,
+    /// A nearby PC whose inline code entry is open: (name, host).
+    pub sync_pair_for: Option<(String, String)>,
     pub firewall: crate::firewall::Service,
     pub firewall_allow_requested: bool,
     pub discovery: crate::discovery::Service,
@@ -789,6 +795,9 @@ impl State {
                 port: crate::sync::config::DEFAULT_PORT.to_string(),
                 ..crate::sync::PeerDraft::default()
             },
+            sync_pairing: false,
+            sync_show_manual: false,
+            sync_pair_for: None,
             firewall: crate::firewall::Service::new(),
             firewall_allow_requested: false,
             discovery: crate::discovery::Service::new(),
@@ -1409,9 +1418,50 @@ impl State {
             .then(|| self.settings.sync.port());
         let device_id = self.device_id();
         let name = self.settings.sync.name().to_owned();
-        self.discovery
-            .sync(&name, self.settings.sync.port(), &device_id);
+        if self.settings.sync.enabled {
+            self.discovery
+                .sync(&name, self.settings.sync.port(), &device_id);
+        }
         self.discovery.poll(&device_id);
+        // Self-heal known peers: discovery knows each PC's stable id, so a
+        // DHCP move updates the stored address instead of breaking pairing.
+        if self.settings.sync.enabled {
+            let mut moved = false;
+            for pc in self.discovery.nearby() {
+                if pc.id.is_empty() {
+                    continue;
+                }
+                let differs = self.sync_peers.iter().any(|peer| {
+                    peer.device_id.as_deref() == Some(pc.id.as_str())
+                        || (peer.device_id.is_none()
+                            && peer.host == pc.host
+                            && peer.port == pc.port)
+                }) && self.sync_peers.iter().any(|peer| {
+                    (peer.device_id.as_deref() == Some(pc.id.as_str())
+                        || (peer.device_id.is_none()
+                            && peer.host == pc.host
+                            && peer.port == pc.port))
+                        && (peer.device_id.as_deref() != Some(pc.id.as_str())
+                            || peer.host != pc.host
+                            || peer.port != pc.port
+                            || peer.name != pc.name)
+                });
+                if differs {
+                    crate::db::update_peer_endpoint(
+                        self.store.conn(),
+                        &pc.id,
+                        &pc.name,
+                        &pc.host,
+                        pc.port,
+                    );
+                    moved = true;
+                }
+            }
+            if moved {
+                self.sync_peers = crate::db::sync_peers(self.store.conn()).unwrap_or_default();
+                self.sync_service.now();
+            }
+        }
         self.firewall.sync(port);
         self.firewall.poll();
         if self.firewall_allow_requested {
@@ -1421,9 +1471,24 @@ impl State {
 
         let mut applied = 0;
         for event in self.sync_service.drain() {
-            let crate::sync::SyncEvent::Status(status) = event;
-            applied = status.applied;
-            self.sync_status = status;
+            match event {
+                crate::sync::SyncEvent::Status(status) => {
+                    applied = status.applied;
+                    self.sync_status = status;
+                }
+                crate::sync::SyncEvent::PairResult(result) => {
+                    self.sync_pairing = false;
+                    match result {
+                        Ok(message) => {
+                            self.notice = Some(message);
+                            self.sync_peers =
+                                crate::db::sync_peers(self.store.conn()).unwrap_or_default();
+                            self.sync_service.now();
+                        }
+                        Err(message) => self.notice = Some(message),
+                    }
+                }
+            }
         }
         if applied > self.sync_applied_seen {
             self.sync_applied_seen = applied;
@@ -1470,31 +1535,55 @@ impl State {
         self.sync_service.now();
     }
 
+    /// Pair with one PC using its code — entered once. The worker runs the
+    /// mutual handshake off the UI thread; `sync_pairing` carries the busy
+    /// state and the result lands here as a notice via `PairResult`.
+    pub fn sync_pair(&mut self, name: String, host: String, port: u16, code: String) {
+        if self.sync_pairing {
+            return;
+        }
+        if lan_http::pairing::normalize(&code).is_none() {
+            self.notice =
+                Some("That pairing code is not valid. Check it on the other PC".to_owned());
+            return;
+        }
+        if !self.settings.sync.enabled {
+            // Pairing back needs our own listener answering, so pairing is
+            // also how sync gets turned on for this PC.
+            self.sync_set_enabled(true);
+        }
+        self.sync_pairing = true;
+        self.sync_service.pair(crate::sync::service::PairJob {
+            host: host.trim().to_owned(),
+            port,
+            code,
+            name_hint: name,
+            my_device_id: self.device_id(),
+            my_name: self.settings.sync.name().to_owned(),
+            my_host: crate::discovery::local_ip()
+                .map(|ip| ip.to_string())
+                .unwrap_or_default(),
+            my_port: self.settings.sync.port(),
+            my_token: self.settings.sync.sync_token.clone(),
+        });
+    }
+
+    /// The manual fallback form: parse its port, then pair exactly like a
+    /// discovered PC. Kept separate so the form stays dumb.
     pub fn sync_add_peer(&mut self) {
         let port = match self.sync_peer_draft.port.trim().parse::<u16>() {
-            Ok(port) => port,
-            Err(_) => {
+            Ok(port) if port > 0 => port,
+            _ => {
                 self.notice = Some("Port must be a number between 1 and 65535.".to_owned());
                 return;
             }
         };
         let draft = self.sync_peer_draft.clone();
-        match crate::db::sync::add_sync_peer(
-            self.store.conn(),
-            &draft.name,
-            &draft.host,
-            port,
-            &draft.token,
-        ) {
-            Ok(()) => {
-                self.sync_peer_draft = crate::sync::PeerDraft {
-                    port: crate::sync::config::DEFAULT_PORT.to_string(),
-                    ..crate::sync::PeerDraft::default()
-                };
-                let _ = self.refresh();
-            }
-            Err(error) => self.notice = Some(error.to_string()),
+        if draft.host.trim().is_empty() {
+            self.notice = Some("Enter the other PC's address.".to_owned());
+            return;
         }
+        self.sync_pair(draft.name, draft.host, port, draft.token);
     }
 
     pub fn sync_remove_peer(&mut self, id: &str) {

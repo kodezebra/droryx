@@ -155,82 +155,196 @@ fn display(ui: &mut egui::Ui, state: &mut State) {
 }
 
 /// LAN replication setup. Off by default: a clinic works with zero peers.
+///
+/// The happy path: this PC shows its code once, another PC pairs with it
+/// (both links in one handshake), and discovery keeps addresses fresh
+/// forever after. Everything else here is fallback or diagnostics.
 fn sync_panel(ui: &mut egui::Ui, state: &mut State) {
     components::section_title(ui, "Sync & pairing");
     components::caption(
         ui,
-        "Each PC keeps its own database. Sync copies changes over the LAN.",
+        "Each PC keeps its own database. Sync copies changes between PCs on this network.",
     );
     components::card(ui, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = SPACING.sm;
-            let sync = &state.settings.sync;
-            ui.label(egui::RichText::new(format!(
-                "This PC: {} · port {}",
-                sync.name(),
-                sync.port()
-            )));
-            ui.label(egui::RichText::new(format!(
-                "Pairing code: {}",
-                lan_http::pairing::spaced(&sync.sync_token)
-            )));
+            let palette = ui_kit::theme::current(ui.ctx());
+            let enabled = state.settings.sync.enabled;
+            let my_name = state.settings.sync.name().to_owned();
+            let my_token = state.settings.sync.sync_token.clone();
+            let my_port = state.settings.sync.port();
+
+            // Status is a word first, colour second.
+            let (status_text, status_color) = if !enabled {
+                (
+                    "Sync is off on this PC.".to_owned(),
+                    egui::Color32::from(palette.text_muted),
+                )
+            } else if state.sync_status.syncing {
+                (
+                    "Syncing now…".to_owned(),
+                    egui::Color32::from(palette.text_muted),
+                )
+            } else if state.sync_peers.is_empty() {
+                (
+                    "Sync on — no other PCs paired yet.".to_owned(),
+                    egui::Color32::from(palette.text_muted),
+                )
+            } else {
+                let ago = state
+                    .sync_status
+                    .last_synced
+                    .map(|at| {
+                        let mins = at.elapsed().as_secs() / 60;
+                        if mins == 0 {
+                            "just now".to_owned()
+                        } else {
+                            format!("{mins} min ago")
+                        }
+                    })
+                    .unwrap_or_else(|| "not yet".to_owned());
+                (
+                    format!(
+                        "Sync on · {} paired · last synced {ago}",
+                        state.sync_peers.len()
+                    ),
+                    egui::Color32::from(palette.success),
+                )
+            };
             ui.label(
-                egui::RichText::new(format!(
-                    "This PC id: {} · peers: {}",
-                    state.device_id().chars().rev().take(8).collect::<String>(),
-                    state.sync_status.peers
-                ))
-                .weak(),
+                egui::RichText::new(status_text)
+                    .size(TYPE.button)
+                    .color(status_color),
             );
             if let Some(error) = state.sync_status.error.as_deref() {
                 components::caption(ui, error);
             }
 
-            let enabled = sync.enabled;
-            let label = if enabled { "Sync now" } else { "Turn on sync" };
-            if primary_button(ui, label).clicked() {
-                if enabled {
-                    state.sync_now();
-                } else {
+            ui.label(egui::RichText::new(format!("This PC: {my_name}")).strong());
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(lan_http::pairing::spaced(&my_token))
+                        .size(20.0)
+                        .strong(),
+                );
+                if quiet_button(ui, "Copy").clicked() {
+                    ui.ctx().copy_text(lan_http::pairing::spaced(&my_token));
+                }
+            });
+            components::caption(
+                ui,
+                "Another PC enters this code once to pair with this one. Pairing then looks after itself.",
+            );
+
+            if !enabled {
+                if primary_button(ui, "Turn on sync").clicked() {
                     state.sync_set_enabled(true);
                 }
+            } else if state.sync_pairing {
+                ui.label("Pairing…");
+            } else if secondary_sized(ui, "Sync now", 110.0).clicked() {
+                state.sync_now();
+            }
+
+            if enabled {
+                firewall_block(ui, state);
             }
 
             ui.add_space(SPACING.sm);
-            components::caption(ui, "Nearby PCs (you still enter their pairing code):");
+            components::section_title(ui, "Nearby PCs");
             let nearby = state.discovery.nearby();
             let discovery_error = state.discovery.error().map(str::to_owned);
             if nearby.is_empty() {
-                components::caption(ui, "None found yet. Check both PCs are on the same network.");
-            } else {
-                for pc in nearby {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} · {}:{}", pc.name, pc.host, pc.port));
-                        if quiet_button(ui, "Use").clicked() {
-                            state.sync_peer_draft.name = pc.name;
-                            state.sync_peer_draft.host = pc.host;
-                            state.sync_peer_draft.port = pc.port.to_string();
+                if !enabled {
+                    components::caption(ui, "Turn sync on to see other PCs on this network.");
+                } else {
+                    components::caption(
+                        ui,
+                        "None found yet. Check both PCs are on the same network and sync is on there too.",
+                    );
+                }
+            }
+            let paired_ids: Vec<String> = state
+                .sync_peers
+                .iter()
+                .filter_map(|peer| peer.device_id.clone())
+                .collect();
+            for pc in &nearby {
+                let already = paired_ids.iter().any(|id| id == &pc.id);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&pc.name).strong());
+                    let seen = if pc.seen_secs_ago < 5 {
+                        "just now".to_owned()
+                    } else {
+                        format!("{}s ago", pc.seen_secs_ago)
+                    };
+                    ui.label(egui::RichText::new(format!("{seen} · {}:{}", pc.host, pc.port)).weak());
+                    if already {
+                        ui.label(
+                            egui::RichText::new("Paired")
+                                .color(egui::Color32::from(palette.success)),
+                        );
+                    } else if !state.sync_pairing
+                        && quiet_button(ui, "Pair…").clicked()
+                    {
+                        if !enabled {
+                            state.sync_set_enabled(true);
+                        }
+                        state.sync_peer_draft.name = pc.name.clone();
+                        state.sync_peer_draft.host = pc.host.clone();
+                        state.sync_peer_draft.port = pc.port.to_string();
+                        state.sync_peer_draft.token.clear();
+                        state.sync_pair_for = Some((pc.name.clone(), pc.host.clone()));
+                    }
+                });
+                if !already
+                    && state.sync_pair_for.as_ref().is_some_and(|(name, host)| {
+                        name == &pc.name && host == &pc.host
+                    })
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Code shown on {}:", pc.name));
+                        text_field(ui, &mut state.sync_peer_draft.token, "Pairing code", 170.0);
+                        if secondary_sized(ui, "Pair PC", 110.0).clicked() {
+                            let draft = state.sync_peer_draft.clone();
+                            state.sync_pair_for = None;
+                            state.sync_pair(draft.name, draft.host, pc.port, draft.token);
+                        }
+                        if quiet_button(ui, "Cancel").clicked() {
+                            state.sync_pair_for = None;
                         }
                     });
+                    code_hint(ui, &state.sync_peer_draft.token);
                 }
             }
             if let Some(error) = discovery_error {
                 components::caption(ui, &error);
             }
 
-            ui.add_space(SPACING.sm);
-            components::caption(ui, "Add another PC by its address and pairing code:");
-            ui.horizontal_wrapped(|ui| {
-                text_field(ui, &mut state.sync_peer_draft.name, "Name", 150.0);
-                text_field(ui, &mut state.sync_peer_draft.host, "Address", 170.0);
-                text_field(ui, &mut state.sync_peer_draft.port, "Port", 80.0);
-                text_field(ui, &mut state.sync_peer_draft.token, "Pairing code", 170.0);
-            });
-            if secondary_sized(ui, "Add peer", 110.0).clicked() {
-                state.sync_add_peer();
+            // Manual fallback for networks where discovery cannot see.
+            let manual_label = if state.sync_show_manual {
+                "Hide manual entry"
+            } else {
+                "PC not listed? Enter its address and code"
+            };
+            if quiet_button(ui, manual_label).clicked() {
+                state.sync_show_manual = !state.sync_show_manual;
+            }
+            if state.sync_show_manual {
+                ui.horizontal_wrapped(|ui| {
+                    text_field(ui, &mut state.sync_peer_draft.name, "Name", 150.0);
+                    text_field(ui, &mut state.sync_peer_draft.host, "Address", 170.0);
+                    text_field(ui, &mut state.sync_peer_draft.port, "Port", 80.0);
+                    text_field(ui, &mut state.sync_peer_draft.token, "Pairing code", 170.0);
+                });
+                code_hint(ui, &state.sync_peer_draft.token);
+                if secondary_sized(ui, "Pair PC", 110.0).clicked() {
+                    state.sync_add_peer();
+                }
             }
 
             ui.add_space(SPACING.sm);
+            components::section_title(ui, "Paired PCs");
             if state.sync_peers.is_empty() {
                 components::caption(ui, "No peers yet. Local work is unaffected.");
             } else {
@@ -238,92 +352,153 @@ fn sync_panel(ui: &mut egui::Ui, state: &mut State) {
                     .sync_peers
                     .iter()
                     .map(|p| {
-                        (
-                            p.id.clone(),
-                            format!("{} · {}:{}", p.display_name(), p.host, p.port),
-                            p.last_error.clone(),
-                        )
+                        let word = match &p.last_error {
+                            None => match &p.last_seen_at {
+                                Some(seen) if !seen.is_empty() => {
+                                    format!("Connected · last seen {seen}")
+                                }
+                                _ => "Connected".to_owned(),
+                            },
+                            Some(error) if error.contains("Wrong pairing code") => {
+                                "Wrong code — pair again".to_owned()
+                            }
+                            Some(error) if error.contains("Not reachable") => {
+                                "Not reachable".to_owned()
+                            }
+                            Some(error) => error.clone(),
+                        };
+                        let name = if p.name.trim().is_empty() {
+                            format!("{}:{}", p.host, p.port)
+                        } else {
+                            p.name.clone()
+                        };
+                        (p.id.clone(), format!("{name} — {word}"), p.last_error.clone())
                     })
                     .collect();
                 for (id, label, error) in peers {
                     ui.horizontal(|ui| {
-                        ui.label(label);
-                        if let Some(error) = error {
-                            ui.label(egui::RichText::new(error).weak());
-                        }
+                        ui.label(&label);
                         if quiet_button(ui, "Remove").clicked() {
                             state.sync_remove_peer(&id);
                         }
                     });
+                    if let Some(error) = error {
+                        ui.label(egui::RichText::new(error).weak());
+                    }
                 }
             }
-            if enabled {
-                ui.add_space(SPACING.sm);
-                let status = state.firewall.status();
-                let port = state.settings.sync.port();
-                let exe = std::env::current_exe()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                use crate::firewall::Snapshot;
-                let (text, color) = match &status.snapshot {
-                    Snapshot::Unprobed => (
-                        "Checking whether this computer's firewall lets other PCs in…".to_owned(),
-                        egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
-                    ),
-                    Snapshot::Clear => (
-                        "No host firewall is blocking other PCs.".to_owned(),
-                        egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
-                    ),
-                    Snapshot::Allowed(backend) => (
-                        format!("Ports {port}/tcp and 5353/udp were allowed in {}.", backend.label()),
-                        egui::Color32::from(ui_kit::theme::current(ui.ctx()).success),
-                    ),
-                    Snapshot::Unknown(backend) => (
-                        format!(
-                            "{} is running, so other PCs reach this one only after ports {port}/tcp and 5353/udp are allowed.",
-                            backend.label()
-                        ),
-                        egui::Color32::from(ui_kit::theme::current(ui.ctx()).text_muted),
-                    ),
-                };
-                ui.label(
-                    egui::RichText::new(text)
-                        .size(TYPE.small)
-                        .color(color),
-                );
 
-                if status.snapshot.wants_allow() {
-                    ui.horizontal(|ui| {
-                        ui.add_enabled_ui(!status.busy, |ui| {
-                            if secondary_sized(ui, "Allow port", 110.0).clicked() {
-                                state.firewall_allow_requested = true;
-                            }
-                        });
-                        if status.busy {
-                            components::caption(ui, "Waiting for permission…");
-                        } else {
-                            components::caption(ui, "Asks for the administrator password once.");
-                        }
-                    });
-                }
-                if let Some(error) = status.error {
-                    ui.label(
-                        egui::RichText::new(error)
-                            .color(egui::Color32::from(ui_kit::theme::current(ui.ctx()).danger)),
-                    );
-                }
-                if let Some(command) = status.snapshot.command(port, &exe) {
-                    ui.horizontal_wrapped(|ui| {
-                        components::caption(ui, &format!("Run this instead: {command}"));
-                        if quiet_button(ui, "Copy").clicked() {
-                            ui.ctx().copy_text(command.clone());
-                        }
-                    });
-                }
-            }
+            egui::CollapsingHeader::new("Technical details")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(format!(
+                        "This PC id: {} · port {}",
+                        state.device_id().chars().rev().take(8).collect::<String>(),
+                        my_port
+                    ))
+                    .weak());
+                });
+
             if enabled && quiet_button(ui, "Turn off sync").clicked() {
                 state.sync_set_enabled(false);
             }
         });
     });
+}
+
+/// Live feedback while a code is typed: silent when it normalizes, plain
+/// about what is missing otherwise.
+fn code_hint(ui: &mut egui::Ui, token: &str) {
+    if token.trim().is_empty() {
+        return;
+    }
+    match lan_http::pairing::normalize(token) {
+        Some(_) => {
+            ui.label(
+                egui::RichText::new("Code looks right").color(egui::Color32::from(
+                    ui_kit::theme::current(ui.ctx()).success,
+                )),
+            );
+        }
+        None => {
+            let count = token.chars().filter(|c| c.is_ascii_alphanumeric()).count();
+            components::caption(
+                ui,
+                &format!(
+                    "That code has {count} characters — it needs 10, as shown on the other PC."
+                ),
+            );
+        }
+    }
+}
+
+/// Whether this computer's firewall lets other PCs in, and the one button
+/// that fixes it. The exact command stays one expander away, for the person
+/// whose Windows refuses the prompt.
+fn firewall_block(ui: &mut egui::Ui, state: &mut State) {
+    use crate::firewall::Snapshot;
+    let palette = ui_kit::theme::current(ui.ctx());
+    let status = state.firewall.status();
+    let port = state.settings.sync.port();
+    let exe = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (text, color) = match &status.snapshot {
+        Snapshot::Unprobed => (
+            "Checking whether this computer's firewall lets other PCs in…".to_owned(),
+            egui::Color32::from(palette.text_muted),
+        ),
+        Snapshot::Clear => (
+            "Firewall: other PCs can reach this one.".to_owned(),
+            egui::Color32::from(palette.text_muted),
+        ),
+        Snapshot::Allowed(backend) => (
+            format!("Firewall allowed for this network ({}).", backend.label()),
+            egui::Color32::from(palette.success),
+        ),
+        Snapshot::Unknown(backend) => (
+            format!(
+                "{} may be blocking other PCs. Allow DrOryx through it for ports {port} and discovery.",
+                backend.label()
+            ),
+            egui::Color32::from(palette.danger),
+        ),
+        Snapshot::PublicNetwork(_) => (
+            "Windows has this network set to Public, so other PCs cannot reach this one. \
+             In Windows Settings → Wi-Fi, open this network and set it to Private, then allow the port here."
+                .to_owned(),
+            egui::Color32::from(palette.danger),
+        ),
+    };
+    ui.label(egui::RichText::new(text).size(TYPE.small).color(color));
+
+    if status.snapshot.wants_allow() {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!status.busy, |ui| {
+                if secondary_sized(ui, "Allow port", 110.0).clicked() {
+                    state.firewall_allow_requested = true;
+                }
+            });
+            if status.busy {
+                components::caption(ui, "Waiting for permission…");
+            } else {
+                components::caption(ui, "Asks for the administrator password once.");
+            }
+        });
+    }
+    if let Some(error) = status.error {
+        ui.label(egui::RichText::new(error).color(egui::Color32::from(palette.danger)));
+    }
+    if let Some(command) = status.snapshot.command(port, &exe) {
+        egui::CollapsingHeader::new("Run the firewall command yourself (admin terminal)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    components::caption(ui, &command);
+                    if quiet_button(ui, "Copy").clicked() {
+                        ui.ctx().copy_text(command.clone());
+                    }
+                });
+            });
+    }
 }
