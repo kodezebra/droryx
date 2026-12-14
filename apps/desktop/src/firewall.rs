@@ -26,7 +26,9 @@ pub enum Snapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     Firewalld,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     Ufw,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Defender,

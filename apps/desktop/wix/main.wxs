@@ -142,6 +142,7 @@
                                     Description='DrOryx nearby-PC discovery (local network)'
                                     Port='5353'
                                     Protocol='udp'
+                                    Scope='any'
                                     Profile='all'
                                     IgnoreFailure='no'/>
                             </File>
